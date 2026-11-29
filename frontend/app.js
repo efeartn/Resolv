@@ -6,13 +6,14 @@
 
   // Application UI State
   const state = {
-    version: '1.3.0',
+    version: '1.4.0',
     mode: 'simple',            // 'simple' | 'pro'
     categoryFilter: 'all',     // 'all' | 'Privacy' | 'Ad-blocking' | 'Standard' | 'Family' | 'Custom'
     searchQuery: '',           // free-text filter
     sortBy: 'rank',            // 'rank' | 'avg' | 'doh' | 'p95' | 'cached' | 'uncached' | 'jitter'
     running: false,
     mutating: false,
+    retestingIds: new Set(),   // Resolver IDs currently running quick re-test
     expandedIds: new Set(),    // Resolver IDs expanded in Simple Mode
     network: null,
     resolvers: [],
@@ -98,6 +99,10 @@
       if (hasWails()) return window.go.main.App.QuickVerifyCurrentDNS();
       return demoBridge.quickVerify();
     },
+    async QuickTestResolver(resolverID, opts) {
+      if (hasWails()) return window.go.main.App.QuickTestResolver(resolverID, opts);
+      return demoBridge.quickTestResolver(resolverID, opts);
+    },
     async GetSettings() {
       if (hasWails()) return window.go.main.App.GetSettings();
       return demoBridge.getSettings();
@@ -154,13 +159,22 @@
   async function copyText(text, successMsg) {
     const val = String(text ?? '');
     if (!val) return;
+    let copied = false;
     try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(val);
-      } else {
-        throw new Error('fallback');
+      if (window.runtime && typeof window.runtime.ClipboardSetText === 'function') {
+        const ok = await window.runtime.ClipboardSetText(val);
+        copied = ok !== false;
       }
-    } catch (_) {
+    } catch (_) {}
+    if (!copied) {
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(val);
+          copied = true;
+        }
+      } catch (_) {}
+    }
+    if (!copied) {
       const ta = document.createElement('textarea');
       ta.value = val;
       ta.style.position = 'fixed';
@@ -335,15 +349,18 @@
 
     $('osNameValue').textContent = net.osName || net.os || 'Unknown OS';
     $('hostnameValue').textContent = `${net.hostname || 'localhost'} · ${net.arch || ''}`;
-    $('netBackendBadge').textContent = net.backend || net.os;
+    $('netBackendBadge').textContent = `${net.backend || net.os}${net.display ? ' · ' + net.display : ''}`;
 
     const isMac = net.os === 'darwin';
+    if ($('kbdRunKey')) $('kbdRunKey').textContent = isMac ? '⌘↵' : 'Ctrl+↵';
     if ($('kbdSimpleKey')) $('kbdSimpleKey').textContent = isMac ? '⌥1' : 'Alt+1';
     if ($('kbdProKey')) $('kbdProKey').textContent = isMac ? '⌥2' : 'Alt+2';
+    if ($('modeSimpleBtn')) $('modeSimpleBtn').title = isMac ? 'Simple View (⌥1)' : 'Simple View (Alt+1)';
+    if ($('modeProBtn')) $('modeProBtn').title = isMac ? 'Pro Telemetry Matrix (⌥2)' : 'Pro Telemetry Matrix (Alt+2)';
 
     $('elevatedBadge').classList.toggle('hidden', !net.elevated);
 
-    const isOffline = net.online === false || navigator.onLine === false;
+    const isOffline = state.network ? state.network.online === false : navigator.onLine === false;
     $('offlineBadge').classList.toggle('hidden', !isOffline);
     $('offlineBanner').classList.toggle('hidden', !isOffline && (!net.warnings || net.warnings.length === 0));
     if (isOffline) {
@@ -509,6 +526,44 @@
     return '';
   }
 
+  function normalizeIPSet(addrs) {
+    const set = new Set();
+    if (!Array.isArray(addrs)) return set;
+    addrs.forEach((a) => {
+      const v = String(a || '').trim().toLowerCase();
+      if (v) set.add(v);
+    });
+    return set;
+  }
+
+  function getActiveSystemIPSet() {
+    const net = state.network;
+    if (!net) return new Set();
+    const addrs = (Array.isArray(net.systemDns) && net.systemDns.length > 0)
+      ? net.systemDns
+      : (net.active && Array.isArray(net.active.dns) ? net.active.dns : []);
+    return normalizeIPSet(addrs);
+  }
+
+  function isActiveSystemResolver(r, activeIPSet = getActiveSystemIPSet()) {
+    if (!r || r.source === 'system' || activeIPSet.size === 0) return false;
+    const allIPs = [...(r.ipv4 || []), ...(r.ipv6 || [])];
+    return allIPs.some((ip) => activeIPSet.has(String(ip || '').trim().toLowerCase()));
+  }
+
+  function isResolverApplicable(r) {
+    if (!r || r.deprecated) return false;
+    const hasV4 = Array.isArray(r.ipv4) && r.ipv4.length > 0;
+    const hasV6 = Array.isArray(r.ipv6) && r.ipv6.length > 0;
+    return hasV4 || hasV6;
+  }
+
+  function formatPrimaryEndpoint(r) {
+    if (r.ipv4 && r.ipv4.length > 0) return r.ipv4.join(', ');
+    if (r.ipv6 && r.ipv6.length > 0) return r.ipv6.join(', ');
+    return r.doh || r.dot || '—';
+  }
+
   function dohSpeedBadgeHTML(item) {
     const doh = item && item.protocols && item.protocols.doh;
     if (!doh || !doh.combined || doh.combined.received === 0) return '';
@@ -586,6 +641,7 @@
     }
 
     const sysAvg = getSystemBaselineAvg(sourceList);
+    const activeIPSet = getActiveSystemIPSet();
     let maxCeiling = 80;
     for (let i = 0; i < items.length; i++) {
       const o = items[i].overall;
@@ -593,9 +649,9 @@
     }
     // Render only the visible view to eliminate hidden DOM rebuilds during live updates.
     if (state.mode === 'pro') {
-      renderProTable(items, maxCeiling, sysAvg);
+      renderProTable(items, maxCeiling, sysAvg, activeIPSet);
     } else {
-      renderSimpleList(items, maxCeiling, sysAvg);
+      renderSimpleList(items, maxCeiling, sysAvg, activeIPSet);
     }
   }
 
@@ -604,7 +660,7 @@
     renderTablesOnly();
   }
 
-  function renderSimpleList(items, maxCeiling, sysAvg) {
+  function renderSimpleList(items, maxCeiling, sysAvg, activeIPSet) {
     const container = $('simpleListContainer');
     if (items.length === 0) {
       container.innerHTML = `<div class="panel p-8 text-center text-xs text-secondary">No resolvers match the selected filter or search query.</div>`;
@@ -617,18 +673,18 @@
       const isFailed = item.status === 'failed';
       const isPending = item.status === 'pending' || (!isSkipped && !isFailed && (!item.overall || item.overall.received === 0));
       const isTopWinner = !isPending && !isFailed && !isSkipped && item.rank === 1;
+      const isActiveDNS = isActiveSystemResolver(r, activeIPSet);
+      const isRetesting = state.retestingIds.has(r.id);
       const avg = item.overall ? item.overall.avgMs : 0;
       const expanded = state.expandedIds.has(r.id);
-      const endpoint = (r.ipv4 && r.ipv4.length > 0)
-        ? r.ipv4.join(', ')
-        : (r.doh || r.dot || '—');
-      const canApply = Array.isArray(r.ipv4) && r.ipv4.length > 0 && !r.deprecated;
+      const endpoint = formatPrimaryEndpoint(r);
+      const canApply = isResolverApplicable(r);
       const rankLabel = isSkipped ? '—' : isPending ? '·' : String(item.rank).padStart(2, '0');
       const dohPill = (!isPending && !isFailed && !isSkipped) ? dohSpeedBadgeHTML(item) : '';
       const deltaPill = speedDeltaBadgeHTML(item, sysAvg);
 
       return `
-      <div class="resolver-card ${isTopWinner ? 'is-winner' : ''} ${expanded ? 'is-expanded' : ''} ${isSkipped ? 'opacity-65' : ''}">
+      <div class="resolver-card ${isTopWinner ? 'is-winner' : ''} ${isActiveDNS ? 'is-active-dns' : ''} ${expanded ? 'is-expanded' : ''} ${isSkipped ? 'opacity-65' : ''}">
         <div class="px-4 py-3 flex flex-col md:flex-row md:items-center justify-between gap-3 cursor-pointer" data-toggle-row="${escapeHTML(r.id)}">
           <div class="flex items-center gap-3 min-w-0 md:w-[34%]">
             <div class="row-rank font-mono ${isTopWinner ? 'is-first' : ''}">
@@ -638,6 +694,7 @@
               <div class="flex flex-wrap items-center gap-1.5">
                 <span class="font-semibold text-sm text-primary truncate">${escapeHTML(r.name)}</span>
                 ${categoryBadgeHTML(r.category, r.deprecated)}
+                ${isActiveDNS ? `<span class="badge-pill badge-active-dns font-mono" title="Currently active DNS on your selected network adapter">${SVG_CHECK}<span>Active</span></span>` : ''}
                 ${item.filtering && item.filtering.blocksAds ? adBlockBadgeHTML(item.filtering) : ''}
                 ${item.hijack && item.hijack.status === 'hijacked' ? hijackBadgeHTML(item.hijack) : ''}
               </div>
@@ -667,6 +724,9 @@
                   : `<span class="badge-latency ${latencyBadgeClass(avg)} font-mono font-semibold" title="Primary avg · P95 ${(item.overall.p95Ms || avg).toFixed(1)} ms">${avg.toFixed(1)} ms</span>`
             }
 
+            <button type="button" data-retest-resolver="${escapeHTML(r.id)}" ${isRetesting || state.running ? 'disabled' : ''}
+              title="Run quick single-resolver speed test (&lt;1s)" class="btn-retest font-mono">${isRetesting ? 'Testing…' : 'Retest'}</button>
+
             ${canApply
               ? `<button type="button" data-apply-resolver="${escapeHTML(r.id)}" class="btn-apply">Apply</button>`
               : `<button type="button" data-copy-resolver="${escapeHTML(r.id)}" class="btn-chip font-mono">Endpoints</button>`
@@ -684,9 +744,7 @@
           </div>
         </div>
 
-        <div class="${expanded ? '' : 'hidden'} drawer-panel px-4 py-3.5 text-xs">
-          ${renderExpandedTelemetry(item)}
-        </div>
+        ${expanded ? `<div class="drawer-panel px-4 py-3.5 text-xs">${renderExpandedTelemetry(item)}</div>` : ''}
       </div>`;
     }).join('');
   }
@@ -821,7 +879,7 @@
     return ['udp', 'doh', 'dot', 'tcp'].filter((p) => present.has(p));
   }
 
-  function renderProTable(items, maxCeiling, sysAvg) {
+  function renderProTable(items, maxCeiling, sysAvg, activeIPSet) {
     const tbody = $('proTableBody');
     const headRow = $('proTableHeadRow');
     const activeProtos = detectProTableProtocols(items);
@@ -874,17 +932,20 @@
       const isSkipped = item.status === 'skipped';
       const isFailed = item.status === 'failed';
       const isPending = item.status === 'pending' || (!isSkipped && !isFailed && (!o || o.received === 0));
-      const canApply = Array.isArray(r.ipv4) && r.ipv4.length > 0 && !r.deprecated;
-      const primaryAddr = (r.ipv4 && r.ipv4[0]) || r.doh || r.dot || '—';
+      const isActiveDNS = isActiveSystemResolver(r, activeIPSet);
+      const isRetesting = state.retestingIds.has(r.id);
+      const canApply = isResolverApplicable(r);
+      const primaryAddr = formatPrimaryEndpoint(r);
       const deltaBadge = speedDeltaBadgeHTML(item, sysAvg);
 
       return `
-      <tr class="pro-row ${isSkipped ? 'opacity-65' : ''}">
+      <tr class="pro-row ${isActiveDNS ? 'is-active-dns' : ''} ${isSkipped ? 'opacity-65' : ''}">
         <td class="py-3 px-2.5 font-mono text-secondary">${isSkipped ? '—' : isPending ? '·' : String(item.rank).padStart(2, '0')}</td>
         <td class="py-3 px-3">
           <div class="flex items-center gap-1.5">
             <span class="font-semibold text-primary">${escapeHTML(r.name)}</span>
             ${categoryBadgeHTML(r.category, r.deprecated)}
+            ${isActiveDNS ? `<span class="badge-pill badge-active-dns font-mono" title="Currently active OS DNS">${SVG_CHECK}<span>Active</span></span>` : ''}
           </div>
           <div class="font-mono text-[11px] text-secondary truncate max-w-[190px]">${escapeHTML(primaryAddr)}</div>
         </td>
@@ -910,6 +971,7 @@
         <td class="py-3 px-2.5">${hijackBadgeHTML(item.hijack)}</td>
         <td class="py-3 px-3 text-right">
           <div class="inline-flex items-center gap-1.5">
+            <button type="button" data-retest-resolver="${escapeHTML(r.id)}" ${isRetesting || state.running ? 'disabled' : ''} title="Quick single-resolver test (&lt;1s)" class="btn-retest btn-retest-sm font-mono">${isRetesting ? '…' : 'Retest'}</button>
             ${canApply ? `<button type="button" data-apply-resolver="${escapeHTML(r.id)}" class="btn-apply btn-apply-sm">Apply</button>` : ''}
             <button type="button" data-copy-resolver="${escapeHTML(r.id)}" class="btn-chip font-mono" title="Copy DNS addresses &amp; DoH/DoT">Copy</button>
           </div>
@@ -955,7 +1017,8 @@
   // Execute Benchmark
   async function startBenchmark() {
     if (state.running) return;
-    if (navigator.onLine === false) {
+    const isOffline = state.network ? state.network.online === false : navigator.onLine === false;
+    if (isOffline) {
       showToast('System appears to be offline. Connect to a network before running the benchmark.', 'error');
       return;
     }
@@ -967,6 +1030,7 @@
     $('cancelBenchmarkBtn').classList.remove('hidden');
     $('progressContainer').classList.remove('hidden');
     $('progressBar').style.width = '2%';
+    renderTablesOnly();
 
     try {
       const opts = collectOptions();
@@ -989,6 +1053,72 @@
       $('runBtnLabel').textContent = 'Run Speed Test';
       $('cancelBenchmarkBtn').classList.add('hidden');
       $('progressContainer').classList.add('hidden');
+      renderTablesOnly();
+    }
+  }
+
+  async function retestResolverById(resolverId) {
+    if (!resolverId || state.running || state.retestingIds.has(resolverId)) return;
+    state.retestingIds.add(resolverId);
+    renderTablesOnly();
+    try {
+      const opts = collectOptions();
+      const resp = await backend.QuickTestResolver(resolverId, opts);
+      const res = resp && resp.result ? resp.result : resp;
+      if (resp && resp.report) {
+        state.report = resp.report;
+      } else if (state.report && Array.isArray(state.report.results) && res) {
+        const idx = state.report.results.findIndex((item) => item.resolver && item.resolver.id === resolverId);
+        if (idx >= 0) {
+          const prev = state.report.results[idx];
+          if (res.dnssec === 'unknown' && prev.dnssec && prev.dnssec !== 'unknown') res.dnssec = prev.dnssec;
+          if ((!res.filtering || !res.filtering.checked) && prev.filtering && prev.filtering.checked) res.filtering = prev.filtering;
+          if ((!res.hijack || res.hijack.status === 'unknown') && prev.hijack && prev.hijack.status !== 'unknown') res.hijack = prev.hijack;
+          state.report.results[idx] = res;
+        } else {
+          state.report.results.push(res);
+        }
+      } else if (res) {
+        const baseline = state.resolvers.map((r, idx) => ({
+          resolver: r,
+          rank: idx + 1,
+          status: 'pending',
+          primary: '',
+          overall: null,
+          cached: null,
+          uncached: null,
+          protocols: {},
+          dnssec: 'unknown',
+          filtering: { checked: false, blocksAds: false },
+          hijack: { status: 'unknown' }
+        }));
+        const idx = baseline.findIndex((item) => item.resolver.id === resolverId);
+        if (idx >= 0) baseline[idx] = res;
+        else baseline.unshift(res);
+        state.report = {
+          version: state.version,
+          durationMs: 0,
+          options: opts,
+          results: baseline,
+          network: { checked: false },
+          cancelled: false
+        };
+      }
+      renderResults();
+      if (res && res.status === 'skipped') {
+        showToast(`${res.resolver.name} has no endpoints matching active transport protocols.`, 'info');
+      } else if (res && res.overall && res.overall.received > 0) {
+        const doh = res.protocols && res.protocols.doh && res.protocols.doh.combined;
+        const dohStr = doh && doh.received > 0 ? ` · DoH ${doh.avgMs.toFixed(1)} ms` : '';
+        showToast(`${res.resolver.name} re-tested: ${res.overall.avgMs.toFixed(1)} ms avg${dohStr}.`, 'success');
+      } else if (res) {
+        showToast(`${res.resolver.name} did not respond (${res.status || 'failed'}).`, 'error');
+      }
+    } catch (err) {
+      showToast(`Quick re-test failed: ${err.message || err}`, 'error');
+    } finally {
+      state.retestingIds.delete(resolverId);
+      renderTablesOnly();
     }
   }
 
@@ -1043,6 +1173,7 @@
       if (res.network) {
         state.network = res.network;
         renderNetwork();
+        renderTablesOnly();
       }
       if (res.success) {
         showToast(res.message, 'success');
@@ -1233,7 +1364,7 @@
 
   function renderUpdateModal(errorMsg = '') {
     const info = state.updateInfo;
-    $('updateCurrentVer').textContent = `v${state.version || '1.3.0'}`;
+    $('updateCurrentVer').textContent = `v${state.version || '1.4.0'}`;
     $('updateLatestVer').textContent = info && info.version ? `v${info.version}` : '—';
 
     const badge = $('updateModalBadge');
@@ -1390,7 +1521,7 @@
       container.innerHTML = `<div class="subtile p-8 text-center text-secondary">No benchmark runs recorded yet. Run a Speed Test to save snapshots here.</div>`;
       return;
     }
-    container.innerHTML = entries.map((e) => {
+    container.innerHTML = entries.map((e, entryIdx) => {
       const ts = e.timestamp ? new Date(e.timestamp).toLocaleString() : e.id;
       const sysStr = Array.isArray(e.systemDns) && e.systemDns.length > 0 ? e.systemDns.join(', ') : 'Auto';
       const top = Array.isArray(e.topResults) ? e.topResults : [];
@@ -1401,6 +1532,21 @@
         </div>
       `).join('');
       const gainStr = e.improvementPct >= 2 ? `<span class="text-emerald font-mono">+${Math.round(e.improvementPct)}% gain</span>` : '';
+      let trendHtml = '';
+      const prevEntry = entries[entryIdx + 1];
+      if (e.winnerAvgMs > 0 && prevEntry && prevEntry.winnerAvgMs > 0) {
+        const deltaPct = Math.round(((prevEntry.winnerAvgMs - e.winnerAvgMs) / prevEntry.winnerAvgMs) * 100);
+        if (deltaPct >= 2) {
+          trendHtml = `<span class="delta-pill delta-faster font-mono" title="Winner was ${deltaPct}% faster than the previous run (${Number(prevEntry.winnerAvgMs).toFixed(1)} ms)">-${deltaPct}% vs prev</span>`;
+        } else if (deltaPct <= -5) {
+          const slower = Math.abs(deltaPct);
+          trendHtml = `<span class="delta-pill delta-slower font-mono" title="Winner was ${slower}% slower than the previous run (${Number(prevEntry.winnerAvgMs).toFixed(1)} ms)">+${slower}% vs prev</span>`;
+        }
+      }
+      const matchRes = e.winnerId ? state.resolvers.find((r) => r.id === e.winnerId && isResolverApplicable(r)) : null;
+      const reapplyBtn = matchRes
+        ? `<button type="button" data-history-apply="${escapeHTML(matchRes.id)}" class="btn-history-apply font-mono" title="Apply ${escapeHTML(matchRes.name)} to active network adapter">Re-apply</button>`
+        : '';
       return `
         <div class="subtile p-3.5 space-y-2">
           <div class="flex flex-wrap items-center justify-between gap-2">
@@ -1408,9 +1554,11 @@
               <div class="font-medium text-primary">${escapeHTML(e.winnerName || 'No winner')} ${e.winnerAvgMs ? `<span class="font-mono text-emerald">(${Number(e.winnerAvgMs).toFixed(1)} ms)</span>` : ''}</div>
               <div class="text-[11px] font-mono text-secondary">${escapeHTML(ts)} · ${escapeHTML(e.adapterName || 'Network')} · Sys: ${escapeHTML(sysStr)}</div>
             </div>
-            <div class="flex items-center gap-2">
+            <div class="flex flex-wrap items-center gap-2">
               ${e.intercepted ? '<span class="badge-pill badge-rose font-mono">Hijacked Port 53</span>' : ''}
+              ${trendHtml}
               ${gainStr}
+              ${reapplyBtn}
               <span class="font-mono text-[10px] text-muted">${((e.durationMs || 0) / 1000).toFixed(1)}s</span>
             </div>
           </div>
@@ -1528,31 +1676,57 @@
       });
     }
 
+    const doRefreshNet = async () => {
+      const b = await backend.RefreshNetwork();
+      applyBootstrap(b);
+      showToast('Network interface state refreshed.', 'info');
+    };
+    $('refreshNetBtn').addEventListener('click', doRefreshNet);
+    $('offlineRetryBtn').addEventListener('click', doRefreshNet);
+
     // Keyboard shortcuts (handles macOS Option+1 / Option+2 via e.code as well)
     window.addEventListener('keydown', (e) => {
       const tag = (e.target && e.target.tagName) || '';
       const inInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+      const anyModalOpen = Array.from(document.querySelectorAll('[id$="Modal"]')).some((m) => !m.classList.contains('hidden'));
+      const exportOpen = $('exportDropdown') && !$('exportDropdown').classList.contains('hidden');
+
       if (e.key === 'Escape') {
+        let handled = anyModalOpen || exportOpen;
         document.querySelectorAll('[id$="Modal"]').forEach((m) => {
           if (m.id === 'updateModal' && state.updating) return;
           m.classList.add('hidden');
         });
-        $('exportDropdown').classList.add('hidden');
+        if ($('exportDropdown')) $('exportDropdown').classList.add('hidden');
         if (inInput && e.target.id === 'searchResolverInput') {
           e.target.value = '';
           state.searchQuery = '';
           e.target.blur();
           renderTablesOnly();
+          handled = true;
+        }
+        if (!handled && state.running) {
+          backend.CancelBenchmark();
         }
         return;
       }
-      if (!inInput && (e.key === '/' || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k'))) {
+      if (!anyModalOpen && (e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        startBenchmark();
+        return;
+      }
+      if (!inInput && !anyModalOpen && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'r') {
+        e.preventDefault();
+        doRefreshNet();
+        return;
+      }
+      if (!inInput && !anyModalOpen && (e.key === '/' || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k'))) {
         e.preventDefault();
         if ($('searchResolverInput')) $('searchResolverInput').focus();
-      } else if (!inInput && e.altKey && (e.code === 'Digit1' || e.key === '1')) {
+      } else if (!inInput && !anyModalOpen && e.altKey && (e.code === 'Digit1' || e.key === '1')) {
         e.preventDefault();
         setMode('simple');
-      } else if (!inInput && e.altKey && (e.code === 'Digit2' || e.key === '2')) {
+      } else if (!inInput && !anyModalOpen && e.altKey && (e.code === 'Digit2' || e.key === '2')) {
         e.preventDefault();
         setMode('pro');
       }
@@ -1569,14 +1743,6 @@
 
     $('runBenchmarkBtn').addEventListener('click', startBenchmark);
     $('cancelBenchmarkBtn').addEventListener('click', () => backend.CancelBenchmark());
-
-    const doRefreshNet = async () => {
-      const b = await backend.RefreshNetwork();
-      applyBootstrap(b);
-      showToast('Network interface state refreshed.', 'info');
-    };
-    $('refreshNetBtn').addEventListener('click', doRefreshNet);
-    $('offlineRetryBtn').addEventListener('click', doRefreshNet);
 
     $('interfaceSelect').addEventListener('change', async (e) => {
       if (!e.target.value) return;
@@ -1601,6 +1767,7 @@
         if (res.network) {
           state.network = res.network;
           renderNetwork();
+          renderTablesOnly();
         }
         if (res.success) {
           showToast(res.message, 'success');
@@ -1653,12 +1820,18 @@
       if (!btn) return;
       applyCategoryFilterUI(btn.dataset.cat);
       persistUiPreferences();
-      renderResults();
+      renderTablesOnly();
     });
 
     document.body.addEventListener('click', async (e) => {
       if (!e.target.closest('#exportMenuBtn') && !e.target.closest('#exportDropdown')) {
         $('exportDropdown').classList.add('hidden');
+      }
+      const extLink = e.target.closest('a[href^="https://"], a[href^="http://"]');
+      if (extLink && hasWails() && window.runtime && typeof window.runtime.BrowserOpenURL === 'function') {
+        e.preventDefault();
+        window.runtime.BrowserOpenURL(extLink.href);
+        return;
       }
       const sortCol = e.target.closest('[data-sort-col]');
       if (sortCol) {
@@ -1673,6 +1846,18 @@
         const val = copyValBtn.dataset.copyValue;
         const label = copyValBtn.dataset.copyLabel || 'Endpoint';
         await copyText(val, `Copied ${label}: ${val}`);
+        return;
+      }
+      const retestBtn = e.target.closest('[data-retest-resolver]');
+      if (retestBtn) {
+        retestResolverById(retestBtn.dataset.retestResolver);
+        return;
+      }
+      const histApplyBtn = e.target.closest('[data-history-apply]');
+      if (histApplyBtn) {
+        const id = histApplyBtn.dataset.historyApply;
+        if ($('historyModal')) $('historyModal').classList.add('hidden');
+        if (id) applyResolverById(id, histApplyBtn);
         return;
       }
       const applyBtn = e.target.closest('[data-apply-resolver]');
@@ -1727,8 +1912,23 @@
         persistUiPreferences();
       });
     }
-    document.querySelectorAll('.proto-checkbox, #optIntegrity').forEach((el) => {
-      el.addEventListener('change', updateHeroSubStatus);
+    const syncAndPersistProOptions = (e) => {
+      const checkedProtos = Array.from(document.querySelectorAll('.proto-checkbox:checked')).map((cb) => cb.value);
+      if (checkedProtos.length === 0 && e && e.target && e.target.classList.contains('proto-checkbox')) {
+        e.target.checked = true;
+        showToast('Select at least one DNS protocol to test.', 'info');
+        return;
+      }
+      if (!state.settings.options) state.settings.options = { ...state.defaultOptions };
+      state.settings.options.protocols = checkedProtos.length > 0 ? checkedProtos : ['udp', 'doh'];
+      if ($('optTimeout')) state.settings.options.timeoutMs = Number($('optTimeout').value) || 2000;
+      if ($('optIntegrity')) state.settings.options.checkIntegrity = Boolean($('optIntegrity').checked);
+      state.defaultOptions = { ...state.settings.options };
+      updateHeroSubStatus();
+      persistUiPreferences();
+    };
+    document.querySelectorAll('.proto-checkbox, #optTimeout, #optIntegrity').forEach((el) => {
+      el.addEventListener('change', syncAndPersistProOptions);
     });
 
     $('openCustomModalBtn').addEventListener('click', () => {
@@ -1839,7 +2039,7 @@
 
   function applyBootstrap(b) {
     if (!b) return;
-    state.version = b.version || '1.3.0';
+    state.version = b.version || '1.4.0';
     state.configDir = b.configDir || '';
     state.report = b.lastReport || null;
     $('appVersionBadge').textContent = `v${state.version}`;
@@ -1982,8 +2182,8 @@
     };
 
     return {
-      getBootstrap: () => ({ version: '1.3.0', configDir: '~/.config/Resolv (Preview)', network: demoNet, resolvers, settings: demoSettings, defaultOptions: demoSettings.options }),
-      selectInterface: () => ({ version: '1.3.0', configDir: '~/.config/Resolv (Preview)', network: demoNet, resolvers, settings: demoSettings, defaultOptions: demoSettings.options }),
+      getBootstrap: () => ({ version: '1.4.0', configDir: '~/.config/Resolv (Preview)', network: demoNet, resolvers, settings: demoSettings, defaultOptions: demoSettings.options }),
+      selectInterface: () => ({ version: '1.4.0', configDir: '~/.config/Resolv (Preview)', network: demoNet, resolvers, settings: demoSettings, defaultOptions: demoSettings.options }),
       addCustomResolver(name, input) {
         if (!input) throw new Error('Enter an IPv4/IPv6 address or DoH URL');
         resolvers = [...resolvers, { id: 'custom-' + Date.now(), name: name || input, category: 'Custom', source: 'custom', ipv4: [input] }];
@@ -2010,11 +2210,18 @@
         improvementPct: 72.6,
         message: `Verified ${demoNet.systemDns.join(', ')}: 11.4 ms avg (cached 7.8 ms · uncached 15.0 ms · 0% loss)`
       }),
+      quickTestResolver(id) {
+        const r = resolvers.find((x) => x.id === id);
+        if (!r) throw new Error(`resolver "${id}" not found`);
+        const res = buildDemoResult(r);
+        res.rank = 1;
+        return { result: res };
+      },
       checkForUpdates: () => ({
-        currentVersion: '1.3.0',
-        version: '1.3.0',
-        tagName: 'v1.3.0',
-        title: 'Resolv v1.3.0',
+        currentVersion: '1.4.0',
+        version: '1.4.0',
+        tagName: 'v1.4.0',
+        title: 'Resolv v1.4.0',
         body: '- Auto-updater with SHA-256 verification\n- Live streaming benchmark results\n- Persistent settings and benchmark history',
         htmlUrl: 'https://github.com/efeartn/Resolv/releases',
         isAvailable: false,
@@ -2044,6 +2251,7 @@
           adapterName: 'Wi-Fi',
           systemDns: demoNet.systemDns,
           durationMs: 1420,
+          winnerId: 'cloudflare',
           winnerName: 'Cloudflare',
           winnerAvgMs: 11.4,
           improvementPct: 72.6,
@@ -2051,7 +2259,7 @@
           topResults: results.slice(0, 5).map((r) => ({ name: r.resolver.name, category: r.resolver.category, avgMs: r.overall.avgMs, p95Ms: r.overall.p95Ms, jitterMs: r.overall.jitterMs, lossPct: r.overall.lossPct }))
         });
         return {
-          version: '1.3.0',
+          version: '1.4.0',
           durationMs: 1420,
           options: opts,
           results,

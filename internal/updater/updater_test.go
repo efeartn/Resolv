@@ -58,8 +58,9 @@ func TestPlatformArtifactName(t *testing.T) {
 			t.Fatalf("got %q on darwin", got)
 		}
 	case "linux":
-		if got != "resolv-linux-amd64" {
-			t.Fatalf("got %q on linux", got)
+		wantLinux := "resolv-linux-" + runtime.GOARCH
+		if got != wantLinux {
+			t.Fatalf("got %q on linux/%s, want %q", got, runtime.GOARCH, wantLinux)
 		}
 	}
 }

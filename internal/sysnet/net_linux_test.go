@@ -6,6 +6,7 @@
 package sysnet
 
 import (
+	"net"
 	"reflect"
 	"strings"
 	"testing"
@@ -16,6 +17,88 @@ func TestSplitTerse(t *testing.T) {
 	want := []string{"wlp3s0", "wifi", "connected", "Home:WiFi:5G"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("splitTerse mismatch: got %v, want %v", got, want)
+	}
+}
+
+func TestDetectDisplaySession(t *testing.T) {
+	if got := detectDisplaySession(func(k string) string {
+		if k == "WAYLAND_DISPLAY" {
+			return "wayland-0"
+		}
+		return ""
+	}); got != "Wayland" {
+		t.Fatalf("expected Wayland, got %q", got)
+	}
+	if got := detectDisplaySession(func(k string) string {
+		if k == "XDG_SESSION_TYPE" {
+			return "wayland"
+		}
+		return ""
+	}); got != "Wayland" {
+		t.Fatalf("expected Wayland via XDG_SESSION_TYPE, got %q", got)
+	}
+	if got := detectDisplaySession(func(k string) string {
+		if k == "DISPLAY" {
+			return ":0"
+		}
+		return ""
+	}); got != "X11" {
+		t.Fatalf("expected X11, got %q", got)
+	}
+	if got := detectDisplaySession(func(string) string { return "" }); got != "" {
+		t.Fatalf("expected empty session without env vars, got %q", got)
+	}
+}
+
+func TestFinalizeBackfillsMissingIPv6AndMAC(t *testing.T) {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		t.Skipf("net.Interfaces unavailable: %v", err)
+	}
+	var chosen *net.Interface
+	var wantV6 string
+	for i := range ifaces {
+		ni := &ifaces[i]
+		addrs, err := ni.Addrs()
+		if err != nil {
+			continue
+		}
+		var v6 string
+		for _, a := range addrs {
+			if ipn, ok := a.(*net.IPNet); ok && ipn.IP.To4() == nil && !ipn.IP.IsLinkLocalUnicast() {
+				v6 = ipn.IP.String()
+				break
+			}
+		}
+		if v6 != "" || len(ni.HardwareAddr) > 0 {
+			cp := *ni
+			chosen = &cp
+			wantV6 = v6
+			if v6 != "" && len(ni.HardwareAddr) > 0 {
+				break
+			}
+		}
+	}
+	if chosen == nil {
+		t.Skip("no local interface with non-link-local IPv6 or MAC found")
+	}
+
+	adapter := Adapter{
+		ID:     chosen.Name,
+		Name:   chosen.Name,
+		Device: chosen.Name,
+		IPv4:   []string{"192.0.2.10"},
+	}
+	finalize(&adapter)
+
+	if !reflect.DeepEqual(adapter.IPv4, []string{"192.0.2.10"}) {
+		t.Fatalf("expected existing IPv4 preserved, got %v", adapter.IPv4)
+	}
+	if wantV6 != "" && len(adapter.IPv6) == 0 {
+		t.Fatalf("expected missing IPv6 to be backfilled even when IPv4 was set")
+	}
+	if len(chosen.HardwareAddr) > 0 && adapter.MAC != chosen.HardwareAddr.String() {
+		t.Fatalf("expected MAC %q to be backfilled, got %q", chosen.HardwareAddr.String(), adapter.MAC)
 	}
 }
 

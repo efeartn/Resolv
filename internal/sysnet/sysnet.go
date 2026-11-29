@@ -56,6 +56,7 @@ type Info struct {
 	Elevated   bool        `json:"elevated"`
 	Online     bool        `json:"online"`
 	Backend    string      `json:"backend"` // powershell | networksetup | nmcli | resolvectl
+	Display    string      `json:"display,omitempty"` // Wayland | X11 (Linux)
 	Active     *Adapter  `json:"active"`
 	Interfaces []Adapter `json:"interfaces"`
 	SystemDNS  []string    `json:"systemDns"`
@@ -193,29 +194,38 @@ func cleanIPs(in []string) []string {
 	return out
 }
 
-// finalize fills addresses from the Go net package where the OS backend did
-// not provide them, and normalises fields.
+// finalize fills missing IPv4, IPv6, or MAC fields from the Go net package
+// where the OS backend did not provide them, and normalises slices.
 func finalize(iface *Adapter) {
-	if iface.Device != "" && (len(iface.IPv4) == 0 && len(iface.IPv6) == 0) {
+	if iface.Device != "" && (len(iface.IPv4) == 0 || len(iface.IPv6) == 0 || iface.MAC == "") {
+		needV4 := len(iface.IPv4) == 0
+		needV6 := len(iface.IPv6) == 0
+		needMAC := iface.MAC == ""
 		if ni, err := net.InterfaceByName(iface.Device); err == nil {
-			if addrs, err := ni.Addrs(); err == nil {
-				for _, a := range addrs {
-					ipn, ok := a.(*net.IPNet)
-					if !ok {
-						continue
-					}
-					if ipn.IP.To4() != nil {
-						iface.IPv4 = append(iface.IPv4, ipn.IP.String())
-					} else if !ipn.IP.IsLinkLocalUnicast() {
-						iface.IPv6 = append(iface.IPv6, ipn.IP.String())
+			if needV4 || needV6 {
+				if addrs, err := ni.Addrs(); err == nil {
+					for _, a := range addrs {
+						ipn, ok := a.(*net.IPNet)
+						if !ok {
+							continue
+						}
+						if ipn.IP.To4() != nil {
+							if needV4 {
+								iface.IPv4 = append(iface.IPv4, ipn.IP.String())
+							}
+						} else if needV6 && !ipn.IP.IsLinkLocalUnicast() {
+							iface.IPv6 = append(iface.IPv6, ipn.IP.String())
+						}
 					}
 				}
 			}
-			if iface.MAC == "" {
+			if needMAC && len(ni.HardwareAddr) > 0 {
 				iface.MAC = ni.HardwareAddr.String()
 			}
 		}
 	}
+	iface.IPv4 = cleanIPs(iface.IPv4)
+	iface.IPv6 = cleanIPs(iface.IPv6)
 	for _, s := range iface.IPv6 {
 		if ip := net.ParseIP(s); ip != nil && ip.IsGlobalUnicast() && !ip.IsPrivate() {
 			iface.HasIPv6 = true

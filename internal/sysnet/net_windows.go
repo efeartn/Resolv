@@ -49,10 +49,18 @@ foreach ($rt in @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' | Sort-Object -Pro
   $k = [int]$rt.InterfaceIndex
   if (-not $routeMap.ContainsKey($k)) { $routeMap[$k] = $rt }
 }
+foreach ($rt6 in @(Get-NetRoute -DestinationPrefix '::/0' | Sort-Object -Property RouteMetric)) {
+  $k = [int]$rt6.InterfaceIndex
+  if (-not $routeMap.ContainsKey($k)) { $routeMap[$k] = $rt6 }
+}
 
 $ifMetricMap = @{}
 foreach ($ipif in @(Get-NetIPInterface -AddressFamily IPv4)) {
   $ifMetricMap[[int]$ipif.InterfaceIndex] = [int]$ipif.InterfaceMetric
+}
+foreach ($ipif6 in @(Get-NetIPInterface -AddressFamily IPv6)) {
+  $k = [int]$ipif6.InterfaceIndex
+  if (-not $ifMetricMap.ContainsKey($k)) { $ifMetricMap[$k] = [int]$ipif6.InterfaceMetric }
 }
 
 $dnsMap = @{}
@@ -71,6 +79,8 @@ foreach ($d in @(Get-DnsClientServerAddress)) {
   $idx = [int]$a.ifIndex
   $regPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\' + $a.InterfaceGuid
   $reg = if (Test-Path $regPath) { Get-ItemProperty -Path $regPath } else { $null }
+  $reg6Path = 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters\Interfaces\' + $a.InterfaceGuid
+  $reg6 = if (Test-Path $reg6Path) { Get-ItemProperty -Path $reg6Path } else { $null }
   $rt = $routeMap[$idx]
   $gw = ''
   $metric = 9999
@@ -95,7 +105,7 @@ foreach ($d in @(Get-DnsClientServerAddress)) {
     Gateway     = $gw
     Metric      = $metric
     DNS         = $dv
-    StaticDNS   = if ($reg) { [bool]([string]$reg.NameServer) } else { $false }
+    StaticDNS   = (($reg -and [bool]([string]$reg.NameServer)) -or ($reg6 -and [bool]([string]$reg6.NameServer)))
   }
 })
 ConvertTo-Json -InputObject ([pscustomobject]@{ OS = $os; Adapters = $adapters }) -Depth 5 -Compress

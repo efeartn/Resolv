@@ -206,6 +206,7 @@ func Run(ctx context.Context, resolvers []Resolver, opts Options, version string
 		debug.FreeOSMemory()
 	}()
 	dohClient := &http.Client{Transport: dohTransport, Timeout: timeout}
+	udpClient := &mdns.Client{Net: "udp", Timeout: timeout, UDPSize: 1232}
 
 	// Build per-server queriers.
 	servers := make([]*serverState, len(resolvers))
@@ -218,12 +219,17 @@ func Run(ctx context.Context, resolvers []Resolver, opts Options, version string
 		}
 		for _, ps := range opts.Protocols {
 			p := Protocol(ps)
-			q, err := newQuerier(r, p, timeout, dohClient)
+			q, err := newQuerierWithUDP(r, p, timeout, dohClient, udpClient)
 			if err != nil {
 				continue // protocol not offered by this resolver
 			}
 			st.queriers[p] = q
-			st.samples[p] = &sampleSet{failures: map[string]int{}}
+			st.samples[p] = &sampleSet{
+				cached:   make([]float64, 0, opts.Queries),
+				uncached: make([]float64, 0, opts.Queries),
+				all:      make([]float64, 0, opts.Queries*2),
+				failures: map[string]int{},
+			}
 		}
 		servers[i] = st
 	}
@@ -474,9 +480,9 @@ func (s *serverState) summarise(pendingAllowed bool) *ServerResult {
 		pr := &ProtocolResult{
 			Protocol: p,
 			Endpoint: endpointLabel(s.resolver, p),
-			Cached:   computeStats(set.cached, set.sentCached),
-			Uncached: computeStats(set.uncached, set.sentUncached),
-			Combined: computeStats(set.all, set.sentCached+set.sentUncached),
+			Cached:   computeStatsOpts(set.cached, set.sentCached, false),
+			Uncached: computeStatsOpts(set.uncached, set.sentUncached, false),
+			Combined: computeStatsOpts(set.all, set.sentCached+set.sentUncached, true),
 		}
 		totalSent += pr.Combined.Sent
 		if len(set.failures) > 0 {
@@ -637,25 +643,20 @@ func sameAddress(a, b Resolver) bool {
 	return false
 }
 
-// QuickVerify runs a fast 2-cached + 2-uncached live latency check against a single resolver.
-func QuickVerify(ctx context.Context, r Resolver, opts Options) *ServerResult {
-	opts.Normalize()
+// RefreshReportRanking recomputes rank order and top recommendation after
+// single-resolver updates to an existing report.
+func RefreshReportRanking(r *Report) {
+	if r == nil {
+		return
+	}
+	rank(r.Results)
+	r.Recommendation = recommend(r.Results)
+}
+
+func runSingleQuick(ctx context.Context, r Resolver, opts Options, protos []Protocol) *ServerResult {
 	timeout := opts.timeout()
 	if timeout > 2500*time.Millisecond {
 		timeout = 2500 * time.Millisecond
-	}
-
-	var protos []Protocol
-	if r.PrimaryAddr() != "" {
-		protos = append(protos, ProtoUDP)
-	}
-	if r.DoH != "" && len(protos) == 0 {
-		protos = append(protos, ProtoDoH)
-	}
-	if len(protos) == 0 {
-		for _, ps := range opts.Protocols {
-			protos = append(protos, Protocol(ps))
-		}
 	}
 
 	dohTransport := newDoHTransport(timeout)
@@ -664,6 +665,7 @@ func QuickVerify(ctx context.Context, r Resolver, opts Options) *ServerResult {
 		debug.FreeOSMemory()
 	}()
 	dohClient := &http.Client{Transport: dohTransport, Timeout: timeout}
+	udpClient := &mdns.Client{Net: "udp", Timeout: timeout, UDPSize: 1232}
 
 	st := &serverState{
 		resolver: r,
@@ -673,12 +675,17 @@ func QuickVerify(ctx context.Context, r Resolver, opts Options) *ServerResult {
 	}
 	var protoStrings []string
 	for _, p := range protos {
-		q, err := newQuerier(r, p, timeout, dohClient)
+		q, err := newQuerierWithUDP(r, p, timeout, dohClient, udpClient)
 		if err != nil {
 			continue
 		}
 		st.queriers[p] = q
-		st.samples[p] = &sampleSet{failures: map[string]int{}}
+		st.samples[p] = &sampleSet{
+			cached:   make([]float64, 0, 2),
+			uncached: make([]float64, 0, 2),
+			all:      make([]float64, 0, 4),
+			failures: map[string]int{},
+		}
 		protoStrings = append(protoStrings, string(p))
 	}
 	defer func() {
@@ -701,4 +708,35 @@ func QuickVerify(ctx context.Context, r Resolver, opts Options) *ServerResult {
 	res := st.summarise(false)
 	res.Rank = 1
 	return res
+}
+
+// QuickVerify runs a fast 2-cached + 2-uncached live latency check against a single resolver.
+func QuickVerify(ctx context.Context, r Resolver, opts Options) *ServerResult {
+	opts.Normalize()
+	var protos []Protocol
+	if r.PrimaryAddr() != "" {
+		protos = append(protos, ProtoUDP)
+	}
+	if r.DoH != "" && len(protos) == 0 {
+		protos = append(protos, ProtoDoH)
+	}
+	if len(protos) == 0 {
+		for _, ps := range opts.Protocols {
+			protos = append(protos, Protocol(ps))
+		}
+	}
+	return runSingleQuick(ctx, r, opts, protos)
+}
+
+// QuickTestResolver benchmarks a single resolver across the requested protocols in under a second.
+func QuickTestResolver(ctx context.Context, r Resolver, opts Options) *ServerResult {
+	opts.Normalize()
+	protos := make([]Protocol, 0, len(opts.Protocols))
+	for _, ps := range opts.Protocols {
+		protos = append(protos, Protocol(ps))
+	}
+	if len(protos) == 0 {
+		protos = []Protocol{ProtoUDP, ProtoDoH}
+	}
+	return runSingleQuick(ctx, r, opts, protos)
 }

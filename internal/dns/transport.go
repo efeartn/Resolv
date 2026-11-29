@@ -236,6 +236,10 @@ var errNoEndpoint = errors.New("no endpoint for protocol")
 
 // newQuerier builds a querier for the resolver/protocol combination.
 func newQuerier(r Resolver, p Protocol, timeout time.Duration, doh *http.Client) (querier, error) {
+	return newQuerierWithUDP(r, p, timeout, doh, nil)
+}
+
+func newQuerierWithUDP(r Resolver, p Protocol, timeout time.Duration, doh *http.Client, udpClient *mdns.Client) (querier, error) {
 	switch p {
 	case ProtoUDP, ProtoTCP:
 		ip := r.PrimaryAddr()
@@ -244,10 +248,13 @@ func newQuerier(r Resolver, p Protocol, timeout time.Duration, doh *http.Client)
 		}
 		addr := net.JoinHostPort(ip, "53")
 		if p == ProtoUDP {
+			if udpClient == nil {
+				udpClient = &mdns.Client{Net: "udp", Timeout: timeout, UDPSize: 1232}
+			}
 			return &udpQuerier{
 				addr:    addr,
 				timeout: timeout,
-				client:  &mdns.Client{Net: "udp", Timeout: timeout, UDPSize: 1232},
+				client:  udpClient,
 			}, nil
 		}
 		return &streamQuerier{addr: addr, timeout: timeout}, nil

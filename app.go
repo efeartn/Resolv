@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	AppVersion = "1.3.0"
+	AppVersion = "1.4.0"
 	AppRepo    = "efeartn/Resolv"
 	AppRepoURL = "https://github.com/efeartn/Resolv"
 	AppLicense = "GNU General Public License v3.0 or later (GPL-3.0-or-later)"
@@ -69,6 +69,12 @@ type ActionResult struct {
 	Network     *sysnet.Info       `json:"network,omitempty"`
 }
 
+// QuickTestResponse returns fresh single-resolver metrics and updated report ranking.
+type QuickTestResponse struct {
+	Result *dns.ServerResult `json:"result"`
+	Report *dns.Report       `json:"report,omitempty"`
+}
+
 // App is the Wails v2 backend controller bound to the frontend.
 type App struct {
 	ctx           context.Context
@@ -78,6 +84,7 @@ type App struct {
 	settings      config.Settings
 	lastReport    *dns.Report
 	cancelRun     context.CancelFunc
+	runSeq        uint64
 	latestRelease *updater.ReleaseInfo
 	updating      bool
 }
@@ -118,7 +125,8 @@ func (a *App) GetBootstrap() (*Bootstrap, error) {
 	return a.bootstrapLocked(), nil
 }
 
-// RefreshNetwork re-detects the OS network interfaces, current DNS and gateway.
+// RefreshNetwork re-detects the OS network interfaces, current DNS and gateway
+// while preserving the user's selected adapter if it is still active.
 func (a *App) RefreshNetwork() (*Bootstrap, error) {
 	info, err := sysnet.Detect(a.baseCtx())
 	a.mu.Lock()
@@ -127,8 +135,11 @@ func (a *App) RefreshNetwork() (*Bootstrap, error) {
 	if a.netInfo != nil && a.netInfo.Active != nil {
 		oldID = a.netInfo.Active.ID
 	}
-	if info != nil && info.Active != nil {
-		newID = info.Active.ID
+	if info != nil {
+		preserveSelectedAdapter(info, oldID)
+		if info.Active != nil {
+			newID = info.Active.ID
+		}
 	}
 	if oldID != newID {
 		a.lastReport = nil
@@ -204,6 +215,8 @@ func (a *App) RunBenchmark(opts dns.Options) (*dns.Report, error) {
 		a.netInfo = info
 	}
 	resolvers := a.resolversLocked()
+	a.runSeq++
+	mySeq := a.runSeq
 	runCtx, cancel := context.WithCancel(a.baseCtx())
 	a.cancelRun = cancel
 	a.mu.Unlock()
@@ -211,7 +224,9 @@ func (a *App) RunBenchmark(opts dns.Options) (*dns.Report, error) {
 	defer func() {
 		a.mu.Lock()
 		cancel()
-		a.cancelRun = nil
+		if a.runSeq == mySeq {
+			a.cancelRun = nil
+		}
 		a.mu.Unlock()
 	}()
 
@@ -440,6 +455,25 @@ func (a *App) SaveReport(format string) (string, error) {
 	return target, nil
 }
 
+func preserveSelectedAdapter(info *sysnet.Info, prevID string) {
+	if info == nil || prevID == "" {
+		return
+	}
+	for i := range info.Interfaces {
+		if info.Interfaces[i].ID == prevID {
+			chosen := info.Interfaces[i]
+			info.Active = &chosen
+			if len(chosen.DNS) > 0 {
+				info.SystemDNS = append([]string(nil), chosen.DNS...)
+			}
+			if chosen.Gateway != "" {
+				info.Gateway = chosen.Gateway
+			}
+			return
+		}
+	}
+}
+
 func (a *App) refreshAfterChange() *sysnet.Info {
 	a.mu.Lock()
 	prevID := ""
@@ -453,21 +487,7 @@ func (a *App) refreshAfterChange() *sysnet.Info {
 	if err != nil || info == nil {
 		return prevInfo
 	}
-	if prevID != "" {
-		for i := range info.Interfaces {
-			if info.Interfaces[i].ID == prevID {
-				chosen := info.Interfaces[i]
-				info.Active = &chosen
-				if len(chosen.DNS) > 0 {
-					info.SystemDNS = append([]string(nil), chosen.DNS...)
-				}
-				if chosen.Gateway != "" {
-					info.Gateway = chosen.Gateway
-				}
-				break
-			}
-		}
-	}
+	preserveSelectedAdapter(info, prevID)
 	a.mu.Lock()
 	a.netInfo = info
 	a.mu.Unlock()
@@ -491,9 +511,17 @@ func (a *App) bootstrapLocked() *Bootstrap {
 
 // QuickVerifyCurrentDNS runs a fast live latency probe against the active OS DNS.
 func (a *App) QuickVerifyCurrentDNS() (*VerifyResult, error) {
+	a.mu.Lock()
+	prevID := ""
+	if a.netInfo != nil && a.netInfo.Active != nil {
+		prevID = a.netInfo.Active.ID
+	}
+	a.mu.Unlock()
+
 	info, err := sysnet.Detect(a.baseCtx())
 	a.mu.Lock()
 	if err == nil && info != nil {
+		preserveSelectedAdapter(info, prevID)
 		a.netInfo = info
 	}
 	var sysAddrs []string
@@ -570,6 +598,57 @@ func (a *App) QuickVerifyCurrentDNS() (*VerifyResult, error) {
 	vr.Message = fmt.Sprintf("Verified %s: %.1f ms avg (cached %.1f ms · uncached %.1f ms · %.0f%% loss)",
 		nameLabel, vr.AvgMs, vr.CachedAvgMs, vr.UncachedAvgMs, vr.LossPct)
 	return vr, nil
+}
+
+// QuickTestResolver benchmarks a single resolver across active protocols in under a second
+// and folds the refreshed telemetry into any existing benchmark report.
+func (a *App) QuickTestResolver(resolverID string, opts dns.Options) (*QuickTestResponse, error) {
+	a.mu.Lock()
+	resolvers := a.resolversLocked()
+	a.mu.Unlock()
+
+	var target *dns.Resolver
+	for i := range resolvers {
+		if resolvers[i].ID == resolverID {
+			cp := resolvers[i]
+			target = &cp
+			break
+		}
+	}
+	if target == nil {
+		return nil, fmt.Errorf("resolver %q not found", resolverID)
+	}
+
+	qctx, cancel := context.WithTimeout(a.baseCtx(), 8*time.Second)
+	defer cancel()
+	res := dns.QuickTestResolver(qctx, *target, opts)
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.lastReport != nil {
+		replaced := false
+		for i, prev := range a.lastReport.Results {
+			if prev != nil && prev.Resolver.ID == resolverID {
+				if res.DNSSEC == "unknown" && prev.DNSSEC != "" && prev.DNSSEC != "unknown" {
+					res.DNSSEC = prev.DNSSEC
+				}
+				if !res.Filtering.Checked && prev.Filtering.Checked {
+					res.Filtering = prev.Filtering
+				}
+				if res.Hijack.Status == dns.HijackUnknown && prev.Hijack.Status != dns.HijackUnknown {
+					res.Hijack = prev.Hijack
+				}
+				a.lastReport.Results[i] = res
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			a.lastReport.Results = append(a.lastReport.Results, res)
+		}
+		dns.RefreshReportRanking(a.lastReport)
+	}
+	return &QuickTestResponse{Result: res, Report: a.lastReport}, nil
 }
 
 // GetSettings returns the user's persistent application settings.
@@ -723,15 +802,10 @@ func enrichFromBuiltin(r *dns.Resolver) {
 	if primary == "" {
 		return
 	}
-	for _, b := range dns.Builtin() {
-		for _, ip := range append(append([]string{}, b.IPv4...), b.IPv6...) {
-			if ip == primary {
-				r.DoH = b.DoH
-				r.DoT = b.DoT
-				r.Description = fmt.Sprintf("Currently using %s (%s).", b.Name, primary)
-				return
-			}
-		}
+	if b, ok := dns.LookupBuiltinByIP(primary); ok {
+		r.DoH = b.DoH
+		r.DoT = b.DoT
+		r.Description = fmt.Sprintf("Currently using %s (%s).", b.Name, primary)
 	}
 }
 

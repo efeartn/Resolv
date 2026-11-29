@@ -27,6 +27,10 @@ type Stats struct {
 func (s Stats) Valid() bool { return s.Received > 0 }
 
 func computeStats(samples []float64, sent int) Stats {
+	return computeStatsOpts(samples, sent, true)
+}
+
+func computeStatsOpts(samples []float64, sent int, includeSamples bool) Stats {
 	st := Stats{Sent: sent, Received: len(samples)}
 	if sent > 0 {
 		st.Loss = round2(float64(sent-len(samples)) / float64(sent) * 100)
@@ -38,11 +42,13 @@ func computeStats(samples []float64, sent int) Stats {
 		return st
 	}
 
-	series := make([]float64, len(samples))
-	for i, v := range samples {
-		series[i] = round2(v)
+	if includeSamples {
+		series := make([]float64, len(samples))
+		for i, v := range samples {
+			series[i] = round2(v)
+		}
+		st.Samples = series
 	}
-	st.Samples = series
 
 	sorted := append([]float64(nil), samples...)
 	sort.Float64s(sorted)

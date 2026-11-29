@@ -665,6 +665,12 @@ code {
   border-color: var(--border-strong);
   color: var(--text-secondary);
 }
+.badge-active-dns {
+  background-color: rgba(16, 185, 129, 0.16);
+  border-color: rgba(52, 211, 153, 0.48);
+  color: #6ee7b7;
+  box-shadow: inset 0 1px 0 rgba(110, 231, 183, 0.16);
+}
 .badge-doh {
   display: inline-flex;
   align-items: center;
@@ -764,6 +770,11 @@ code {
   border-color: rgba(16, 185, 129, 0.4);
   box-shadow: inset 3px 0 0 #10b981, var(--highlight-top);
 }
+.resolver-card.is-active-dns {
+  border-color: rgba(16, 185, 129, 0.48);
+  background-color: rgba(16, 185, 129, 0.04);
+  box-shadow: inset 3px 0 0 #34d399, var(--highlight-top);
+}
 .resolver-card.is-expanded {
   border-color: var(--border-strong);
 }
@@ -833,6 +844,47 @@ code {
 .btn-chip-accent:hover {
   background-color: rgba(16, 185, 129, 0.18);
   border-color: rgba(16, 185, 129, 0.48);
+}
+.btn-retest {
+  padding: 5px 9px;
+  border-radius: 7px;
+  background-color: var(--bg-subtile);
+  border: 1px solid var(--border-hairline);
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.btn-retest:hover:not(:disabled) {
+  background-color: rgba(34, 211, 238, 0.12);
+  border-color: rgba(34, 211, 238, 0.42);
+  color: #67e8f9;
+}
+.btn-retest:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+.btn-retest-sm {
+  padding: 4px 8px;
+}
+.btn-history-apply {
+  padding: 3px 8px;
+  border-radius: 5px;
+  background-color: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.34);
+  font-size: 11px;
+  color: #6ee7b7;
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.btn-history-apply:hover:not(:disabled) {
+  background-color: var(--emerald);
+  border-color: var(--emerald);
+  color: #03150e;
+}
+.btn-history-apply:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .endpoint-chip {
@@ -911,6 +963,12 @@ code {
 }
 .pro-row:hover {
   background-color: rgba(26, 31, 43, 0.55);
+}
+.pro-row.is-active-dns {
+  background-color: rgba(16, 185, 129, 0.055);
+}
+.pro-row.is-active-dns > td:first-child {
+  box-shadow: inset 3px 0 0 #34d399;
 }
 .th-sortable {
   cursor: pointer;

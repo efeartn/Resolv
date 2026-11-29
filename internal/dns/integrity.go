@@ -150,9 +150,29 @@ func checkIntegrity(ctx context.Context, servers []*serverState, results []*Serv
 			}
 			defer p.close()
 
-			results[i].DNSSEC = checkDNSSEC(ctx, p, timeout)
-			results[i].Filtering = checkFiltering(ctx, p, timeout)
-			results[i].Hijack = checkHijack(ctx, r, p, timeout)
+			var (
+				probeWG   sync.WaitGroup
+				dnssec    string
+				filtering FilteringResult
+				hijack    HijackResult
+			)
+			probeWG.Add(3)
+			go func() {
+				defer probeWG.Done()
+				dnssec = checkDNSSEC(ctx, p, timeout)
+			}()
+			go func() {
+				defer probeWG.Done()
+				filtering = checkFiltering(ctx, p, timeout)
+			}()
+			go func() {
+				defer probeWG.Done()
+				hijack = checkHijack(ctx, r, p, timeout)
+			}()
+			probeWG.Wait()
+			results[i].DNSSEC = dnssec
+			results[i].Filtering = filtering
+			results[i].Hijack = hijack
 			step("Auditing " + r.Name)
 		}(i)
 	}
@@ -292,16 +312,27 @@ func isSinkholed(m *mdns.Msg) (bool, string) {
 func checkHijack(ctx context.Context, _ Resolver, p integrityProbe, timeout time.Duration) HijackResult {
 	res := HijackResult{Status: HijackUnknown}
 
+	var egressWG sync.WaitGroup
 	if p.udp != nil {
-		if m, err := ask(ctx, p.udp, egressName, mdns.TypeA, false, timeout); err == nil {
-			res.UDPEgress = firstA(m)
-		}
+		egressWG.Add(1)
+		go func() {
+			defer egressWG.Done()
+			if m, err := ask(ctx, p.udp, egressName, mdns.TypeA, false, timeout); err == nil {
+				res.UDPEgress = firstA(m)
+			}
+		}()
 	}
 	if p.doh != nil {
-		if m, err := ask(ctx, p.doh, egressName, mdns.TypeA, false, timeout); err == nil {
-			res.DoHEgress = firstA(m)
-		}
+		egressWG.Add(1)
+		go func() {
+			defer egressWG.Done()
+			if m, err := ask(ctx, p.doh, egressName, mdns.TypeA, false, timeout); err == nil {
+				res.DoHEgress = firstA(m)
+			}
+		}()
 	}
+	egressWG.Wait()
+
 	if p.udp == nil || p.doh == nil {
 		if p.udp != nil {
 			res.Findings = append(res.Findings, "No encrypted endpoint to compare against; only network-wide checks apply.")
@@ -311,24 +342,46 @@ func checkHijack(ctx context.Context, _ Resolver, p integrityProbe, timeout time
 
 	res.Status = HijackClean
 
-	// 1. NXDOMAIN rewriting: a random name must not resolve.
 	ghost := "resolv-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16] + ".com"
-	u, errU := ask(ctx, p.udp, ghost, mdns.TypeA, false, timeout)
-	d, errD := ask(ctx, p.doh, ghost, mdns.TypeA, false, timeout)
-	if errU == nil && errD == nil {
-		if d.Rcode == mdns.RcodeNameError && u.Rcode == mdns.RcodeSuccess && len(aRecords(u)) > 0 {
+	var (
+		probeWG                  sync.WaitGroup
+		uGhost, dGhost           *mdns.Msg
+		errUGhost, errDGhost     error
+		uRedirect, dRedirect     *mdns.Msg
+		errURedir, errDRedir     error
+	)
+	probeWG.Add(4)
+	go func() {
+		defer probeWG.Done()
+		uGhost, errUGhost = ask(ctx, p.udp, ghost, mdns.TypeA, false, timeout)
+	}()
+	go func() {
+		defer probeWG.Done()
+		dGhost, errDGhost = ask(ctx, p.doh, ghost, mdns.TypeA, false, timeout)
+	}()
+	go func() {
+		defer probeWG.Done()
+		uRedirect, errURedir = ask(ctx, p.udp, redirectProbe, mdns.TypeA, false, timeout)
+	}()
+	go func() {
+		defer probeWG.Done()
+		dRedirect, errDRedir = ask(ctx, p.doh, redirectProbe, mdns.TypeA, false, timeout)
+	}()
+	probeWG.Wait()
+
+	// 1. NXDOMAIN rewriting: a random name must not resolve.
+	if errUGhost == nil && errDGhost == nil {
+		if dGhost.Rcode == mdns.RcodeNameError && uGhost.Rcode == mdns.RcodeSuccess && len(aRecords(uGhost)) > 0 {
 			res.Status = HijackDetected
 			res.Findings = append(res.Findings, fmt.Sprintf(
 				"NXDOMAIN tampering: plain DNS resolved a non-existent domain to %s while DoH correctly returned NXDOMAIN.",
-				strings.Join(aRecords(u), ", ")))
+				strings.Join(aRecords(uGhost), ", ")))
 		}
 	}
 
 	// 2. Redirection to private/bogon addresses (block pages, captive portals).
-	u, errU = ask(ctx, p.udp, redirectProbe, mdns.TypeA, false, timeout)
-	d, errD = ask(ctx, p.doh, redirectProbe, mdns.TypeA, false, timeout)
-	if errU == nil && errD == nil {
-		ua, da := aRecords(u), aRecords(d)
+	if errURedir == nil && errDRedir == nil {
+		ua, da := aRecords(uRedirect), aRecords(dRedirect)
 		if anyBogon(ua) && len(da) > 0 && !anyBogon(da) {
 			res.Status = HijackDetected
 			res.Findings = append(res.Findings, fmt.Sprintf(

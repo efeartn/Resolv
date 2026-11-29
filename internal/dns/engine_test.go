@@ -161,7 +161,7 @@ func TestNormalizeAndSkippedAndLiveProgress(t *testing.T) {
 
 	// UDP-only run on a DoH-only resolver should mark status="skipped", not "failed".
 	dohOnly := Resolver{ID: "dohonly", Name: "DoH Only", Category: CategoryPrivacy, Source: SourceBuiltin, DoH: "https://example.com/dns-query"}
-	rep := Run(context.Background(), []Resolver{dohOnly}, Options{Protocols: []string{"udp"}, Queries: 1, CheckIntegrity: false}, "1.3.0", nil)
+	rep := Run(context.Background(), []Resolver{dohOnly}, Options{Protocols: []string{"udp"}, Queries: 1, CheckIntegrity: false}, "1.4.0", nil)
 	if len(rep.Results) != 1 || rep.Results[0].Status != "skipped" {
 		t.Fatalf("expected skipped status for DoH-only resolver in UDP mode, got %+v", rep.Results)
 	}
@@ -214,7 +214,7 @@ func TestNormalizeAndSkippedAndLiveProgress(t *testing.T) {
 		StaggerMs:      0,
 		TimeoutMs:      1000,
 		CheckIntegrity: false,
-	}, "1.3.0", func(p Progress) {
+	}, "1.4.0", func(p Progress) {
 		if len(p.Partial) > 0 {
 			partialCount++
 		}
@@ -381,7 +381,7 @@ func TestUDPQuerierReusesClientAndCheckIntegrityReusesWarmQuerier(t *testing.T) 
 	}
 
 	dotRep := &Report{
-		Version: "1.3.0",
+		Version: "1.4.0",
 		Options: Options{Protocols: []string{"udp", "doh", "dot"}, Queries: 5, TimeoutMs: 2000},
 		Results: []*ServerResult{{
 			Resolver: Builtin()[0],
@@ -396,5 +396,56 @@ func TestUDPQuerierReusesClientAndCheckIntegrityReusesWarmQuerier(t *testing.T) 
 	md, err := Export(dotRep, "md")
 	if err != nil || !strings.Contains(md, "| DoT |") || !strings.Contains(md, "19.40") {
 		t.Fatalf("expected Markdown export to include DoT column when ProtoDoT tested, got err=%v md:\n%s", err, md)
+	}
+}
+
+func TestLookupBuiltinByIPAndStatsOptsAndQuickTestResolver(t *testing.T) {
+	if r, ok := LookupBuiltinByIP("1.1.1.1"); !ok || r.ID != "cloudflare" {
+		t.Fatalf("expected 1.1.1.1 to resolve to cloudflare, got ok=%v res=%+v", ok, r)
+	}
+	if r, ok := LookupBuiltinByIP("2606:4700:4700:0000:0000:0000:0000:1111"); !ok || r.ID != "cloudflare" {
+		t.Fatalf("expected non-canonical Cloudflare IPv6 to normalize cleanly, got ok=%v res=%+v", ok, r)
+	}
+	if _, ok := LookupBuiltinByIP("192.0.2.1"); ok {
+		t.Fatal("expected unowned TEST-NET IP not to match built-in resolver")
+	}
+
+	noSamples := computeStatsOpts([]float64{5, 10, 15}, 3, false)
+	if noSamples.Avg != 10 || len(noSamples.Samples) != 0 {
+		t.Fatalf("expected avg=10 and nil/empty Samples when includeSamples=false, got %+v", noSamples)
+	}
+
+	dohSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		q := new(mdns.Msg)
+		if err := q.Unpack(body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		resp := new(mdns.Msg)
+		resp.SetReply(q)
+		if len(q.Question) > 0 {
+			resp.Answer = append(resp.Answer, &mdns.A{
+				Hdr: mdns.RR_Header{Name: q.Question[0].Name, Rrtype: mdns.TypeA, Class: mdns.ClassINET, Ttl: 60},
+				A:   net.ParseIP("1.1.1.1"),
+			})
+		}
+		out, _ := resp.Pack()
+		w.Header().Set("Content-Type", "application/dns-message")
+		_, _ = w.Write(out)
+	}))
+	defer dohSrv.Close()
+
+	mockDoH := Resolver{ID: "mock-qt", Name: "Mock QT", Category: CategoryCustom, Source: SourceCustom, DoH: dohSrv.URL}
+	res := QuickTestResolver(context.Background(), mockDoH, Options{Protocols: []string{"udp", "doh"}, TimeoutMs: 1000})
+	if res.Status != "ok" || res.Primary != ProtoDoH || res.Overall.Sent != 4 || res.Overall.Received != 4 {
+		t.Fatalf("QuickTestResolver unexpected result: %+v", res)
+	}
+	if res.Protocols[ProtoDoH] == nil || len(res.Protocols[ProtoDoH].Cached.Samples) != 0 || len(res.Protocols[ProtoDoH].Combined.Samples) != 4 {
+		t.Fatalf("expected cached sample series omitted and combined samples retained: %+v", res.Protocols[ProtoDoH])
 	}
 }

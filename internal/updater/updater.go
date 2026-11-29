@@ -119,7 +119,7 @@ func PlatformArtifactName() string {
 	case "darwin":
 		return "resolv-macos-universal.zip"
 	case "linux":
-		return "resolv-linux-amd64"
+		return fmt.Sprintf("resolv-linux-%s", runtime.GOARCH)
 	default:
 		return fmt.Sprintf("resolv-%s-%s", runtime.GOOS, runtime.GOARCH)
 	}

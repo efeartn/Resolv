@@ -3,6 +3,27 @@
 All notable changes to **Resolv** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.4.0] - 2026-11-29
+
+### Added
+- **Native Linux Wayland Support:** Automatically configures `GDK_BACKEND=wayland` on pure-Wayland sessions, protects WebKitGTK rendering with DMA-BUF mitigation across NVIDIA drivers and virtualized GPUs (QEMU/KVM/VirtualBox/VMware/Hyper-V/virtio-gpu), displays the active display session (`Wayland` / `X11`) in the Platform card, uses Wails native clipboard on Wayland, and delegates external links cleanly to the OS browser.
+- **Portable Linux ARM64 Builds:** Added `resolv-linux-arm64` (`ubuntu-24.04-arm` / `linux/arm64`) CI builds, `SHA256SUMS.txt` digest generation, and architecture-aware Linux self-update artifact selection (`PlatformArtifactName()`).
+- **Active OS DNS Row Highlight:** Clearly highlights the built-in/custom resolver matching your current system DNS across Simple View and Pro Telemetry with an **Active** pill and emerald accent stripe.
+- **Single-Resolver Quick Re-test (`<1s`):** Added a one-click **Retest** action on every resolver row (`QuickTestResolver`) to benchmark an individual provider across selected protocols in under a second and live-update rankings without running the full suite.
+- **Enhanced Benchmark History:** Added run-to-run speedup delta comparison (`-X% vs prev` / `+X% vs prev`) and one-click **Re-apply** buttons for past winning resolvers.
+- **Power-User Keyboard Shortcuts:** Added `Ctrl+Enter` / `⌘↵` to start benchmarks, `R` to refresh network state, and `Escape` to cancel an active benchmark when no modal or search input is open.
+
+### Changed
+- **DNS Engine & Integrity Performance:** Reused a single shared UDP `*mdns.Client` across resolvers, pre-allocated sample slices, omitted redundant cached/uncached sample arrays from serialized stats (`computeStatsOpts`), switched `enrichFromBuiltin` to an O(1) `sync.Once` IP lookup map (`LookupBuiltinByIP`), and parallelized per-resolver DNSSEC/filtering/hijack + egress/tamper probes (`integrity.go`).
+- **Leaner Live Frontend DOM:** Rendered expanded Simple View drawers lazily only when opened (cutting hidden live DOM nodes) and updated category filters without rebuilding banners.
+- **Persistent Pro Telemetry Configuration:** Changing protocols, query timeout, or integrity checkboxes in the Pro configuration bar now persists immediately to `settings.json`.
+
+### Fixed
+- **Linux IPv6 & MAC Backfill (`sysnet.finalize`):** Fixed a condition that skipped `net.InterfaceByName` whenever IPv4 was already known, ensuring IPv6 addresses (`HasIPv6`) and MAC addresses populate reliably on Linux and macOS.
+- **IPv6 Dual-Stack Network Detection & Switching:** Checked `ipv6.dns` / `ipv6.ignore-auto-dns` in Linux `nmcli` detection, cleared stale IPv4 DNS on IPv6-only Linux `nmcli` switches, and added `::/0` route + `Tcpip6` registry static-DNS detection in Windows `net_windows.go`.
+- **IPv6-Only Resolver Applicability & Offline Handling:** Fixed IPv6-only resolvers showing `Apply` correctly in the UI and aligned offline detection with OS route state (`network.online`) rather than generic WebView `navigator.onLine`.
+- **Adapter Selection & Cancellation Races:** Preserved the user-selected adapter across `RefreshNetwork()` and `QuickVerifyCurrentDNS()`, guarded overlapping benchmark cancellations with a monotonic `runSeq` counter in `app.go`, and updated `setUncachedBase` placeholder to `example.com`.
+
 ## [v1.3.0] - 2026-11-19
 
 ### Added

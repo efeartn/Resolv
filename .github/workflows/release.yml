@@ -31,6 +31,11 @@ jobs:
             tags: -tags webkit2_41
             artifact: resolv-linux-amd64
             binary_path: build/bin/resolv
+          - os: ubuntu-24.04-arm
+            platform: linux/arm64
+            tags: -tags webkit2_41
+            artifact: resolv-linux-arm64
+            binary_path: build/bin/resolv
 
     runs-on: ${{ matrix.os }}
 
@@ -55,8 +60,8 @@ jobs:
 
       - name: Run unit tests & vet
         run: |
-          go vet ./...
-          go test -v ./internal/...
+          go vet ${{ matrix.tags }} ./...
+          go test -v ${{ matrix.tags }} ./...
 
       - name: Build Wails binary (${{ matrix.platform }})
         run: |
@@ -107,7 +112,7 @@ jobs:
       - name: Generate SHA-256 checksums
         run: |
           cd dist
-          chmod +x resolv-linux-amd64 || true
+          chmod +x resolv-linux-amd64 resolv-linux-arm64 || true
           sha256sum * > SHA256SUMS.txt
 
       - name: Publish GitHub Release

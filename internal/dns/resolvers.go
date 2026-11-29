@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/url"
 	"strings"
+	"sync"
 )
 
 // Category is a coarse, user-facing classification of a resolver.
@@ -218,6 +219,41 @@ func Builtin() []Resolver {
 		out[i] = r
 	}
 	return out
+}
+
+var (
+	builtinByIPOnce sync.Once
+	builtinByIP     map[string]Resolver
+)
+
+// LookupBuiltinByIP returns a copy of the built-in resolver matching ip without cloning all resolvers.
+func LookupBuiltinByIP(ip string) (Resolver, bool) {
+	builtinByIPOnce.Do(func() {
+		builtinByIP = make(map[string]Resolver, len(builtin)*4)
+		for _, b := range builtin {
+			for _, addr := range b.IPv4 {
+				if _, exists := builtinByIP[addr]; !exists {
+					builtinByIP[addr] = b
+				}
+			}
+			for _, addr := range b.IPv6 {
+				if _, exists := builtinByIP[addr]; !exists {
+					builtinByIP[addr] = b
+				}
+			}
+		}
+	})
+	trimmed := strings.TrimSpace(ip)
+	if parsed := net.ParseIP(trimmed); parsed != nil {
+		trimmed = parsed.String()
+	}
+	b, ok := builtinByIP[trimmed]
+	if !ok {
+		return Resolver{}, false
+	}
+	b.IPv4 = append([]string(nil), b.IPv4...)
+	b.IPv6 = append([]string(nil), b.IPv6...)
+	return b, true
 }
 
 // FromAddresses builds a resolver from plain IP addresses (used for the

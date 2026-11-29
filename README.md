@@ -57,7 +57,8 @@ Standalone binaries are automatically compiled and published by GitHub Actions o
 | :--- | :--- | :--- | :--- |
 | **Windows 10 / 11** | `x86_64 (amd64)` | [`resolv-windows-amd64.exe`](https://github.com/efeartn/Resolv/releases/latest/download/resolv-windows-amd64.exe) | Microsoft Edge WebView2 |
 | **macOS 12+** | `Universal (Intel + Apple Silicon)` | [`resolv-macos-universal.zip`](https://github.com/efeartn/Resolv/releases/latest/download/resolv-macos-universal.zip) | Apple `WKWebView` |
-| **Linux** | `x86_64 (amd64)` | [`resolv-linux-amd64`](https://github.com/efeartn/Resolv/releases/latest/download/resolv-linux-amd64) | `WebKitGTK 4.1` |
+| **Linux** | `x86_64 (amd64)` | [`resolv-linux-amd64`](https://github.com/efeartn/Resolv/releases/latest/download/resolv-linux-amd64) | `WebKitGTK 4.1` (X11 + Wayland) |
+| **Linux** | `ARM64 (aarch64)` | [`resolv-linux-arm64`](https://github.com/efeartn/Resolv/releases/latest/download/resolv-linux-arm64) | `WebKitGTK 4.1` (X11 + Wayland) |
 | **Checksums** | `SHA-256` | [`SHA256SUMS.txt`](https://github.com/efeartn/Resolv/releases/latest/download/SHA256SUMS.txt) | — |
 
 <details>
@@ -68,9 +69,11 @@ Standalone binaries are automatically compiled and published by GitHub Actions o
   ```bash
   xattr -cr /Applications/Resolv.app
   ```
-- **Linux:** Ensure `WebKitGTK 4.1` runtime is installed (`sudo apt install libwebkit2gtk-4.1-0` on Debian/Ubuntu), then make executable:
+- **Linux (x64 &amp; ARM64):** Supports both **Wayland** (auto-selecting native GTK Wayland backend + NVIDIA/VM DMA-BUF safety guards) and **X11**. Ensure `WebKitGTK 4.1` runtime is installed (`sudo apt install libwebkit2gtk-4.1-0` on Debian/Ubuntu), then make executable:
   ```bash
   chmod +x resolv-linux-amd64 && ./resolv-linux-amd64
+  # Or on ARM64:
+  chmod +x resolv-linux-arm64 && ./resolv-linux-arm64
   ```
 - **Verify SHA-256 against `SHA256SUMS.txt`:**
   ```powershell
@@ -84,7 +87,7 @@ Standalone binaries are automatically compiled and published by GitHub Actions o
 
 </details>
 
-> **What's New in [`v1.3.0`](https://github.com/efeartn/Resolv/releases/tag/v1.3.0):** Spotlighted **DNS-over-HTTPS (DoH) speed** across Simple View, Pro Telemetry, Expanded Drawer, and `"Sort: Fastest DoH"`, added **inline speedup delta badges** (`-64%` / `+12%` vs. system DNS), **clickable Pro column sorting**, a **live `Showing X / Y` search counter with inline clear (`✕`)**, **macOS localization & Gatekeeper updater hardening**, **Linux `nmcli`/`systemd-resolved` + NVIDIA Wayland DMA-BUF stability fixes**, and single-render startup coalescing. See [CHANGELOG.md](./CHANGELOG.md).
+> **What's New in [`v1.4.0`](https://github.com/efeartn/Resolv/releases/tag/v1.4.0):** Added native **Linux Wayland** support (pure-Wayland `GDK_BACKEND`, NVIDIA & VM DMA-BUF blank-screen mitigation, Wails native clipboard & external URL handling, and Wayland/X11 badge readout), **Linux ARM64 (`resolv-linux-arm64`)** portable builds, **Active OS DNS row highlighting + `<1s` single-resolver Quick Re-test**, **History trend comparison & one-click Re-apply**, **power-user keyboard shortcuts** (`Ctrl/Cmd+Enter`, `R`, `Esc`), **IPv6 & MAC cross-OS detection fixes**, and deep **RAM/CPU/DOM/concurrency optimizations**. See [CHANGELOG.md](./CHANGELOG.md).
 
 ---
 
@@ -159,10 +162,12 @@ In addition to auto-detecting your **Current System DNS** and **Local Router / G
 
 | Shortcut | Action |
 | :--- | :--- |
+| `Ctrl+Enter` (`⌘↵`) | Run full DNS benchmark |
+| `R` | Refresh active network adapter & system DNS state |
 | `/` or `Ctrl+K` (`⌘K`) | Focus quick resolver search / filter bar |
-| `Alt+1` | Switch to **Simple View** |
-| `Alt+2` | Switch to **Pro / Nerd Telemetry View** |
-| `Escape` | Close active modal or clear search filter |
+| `Alt+1` (`⌥1`) | Switch to **Simple View** |
+| `Alt+2` (`⌥2`) | Switch to **Pro / Nerd Telemetry View** |
+| `Escape` | Close active modal, clear search, or cancel running benchmark |
 
 ---
 
@@ -175,7 +180,8 @@ Resolv/
 ├── go.mod / go.sum                 # Go module configuration
 ├── wails.json                      # Wails v2 project & packaging configuration
 ├── main.go                         # Native desktop window & embedded assets
-├── platform_linux.go               # Linux Wayland + NVIDIA DMA-BUF stability initializer
+├── platform_linux.go               # Linux Wayland backend & NVIDIA/VM DMA-BUF guard
+├── platform_linux_test.go          # Unit tests for Linux Wayland & DMA-BUF heuristics
 ├── platform_other.go               # No-op platform initializer for Windows/macOS
 ├── app.go                          # Wails controller: benchmark, net, settings, history & updates
 ├── .github/workflows/release.yml   # Automated multi-OS GitHub Actions release pipeline
@@ -248,6 +254,9 @@ wails build -platform darwin/universal -clean -trimpath -ldflags "-s -w"
 
 # Linux (x86_64 standalone binary -> build/bin/resolv)
 wails build -platform linux/amd64 -tags webkit2_41 -clean -trimpath -ldflags "-s -w"
+
+# Linux ARM64 (aarch64 standalone binary -> build/bin/resolv)
+wails build -platform linux/arm64 -tags webkit2_41 -clean -trimpath -ldflags "-s -w"
 ```
 
 ---

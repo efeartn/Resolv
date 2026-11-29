@@ -18,7 +18,7 @@
         <img src="icon.svg" alt="Resolv" class="w-8 h-8 rounded-lg border-hairline" />
         <div class="flex items-center gap-1.5 sm:gap-2">
           <span class="font-semibold tracking-tight text-primary text-[15px]">Resolv</span>
-          <span id="appVersionBadge" class="tag-version font-mono">v1.3.0</span>
+          <span id="appVersionBadge" class="tag-version font-mono">v1.4.0</span>
           <span id="elevatedBadge" class="hidden tag-admin font-mono" title="Running with Administrator / Root privileges">Admin</span>
           <span id="offlineBadge" class="hidden tag-offline font-mono" title="No active network route detected">Offline</span>
         </div>
@@ -381,10 +381,12 @@
       <div class="flex flex-wrap items-center gap-3 text-muted">
         <span>Pure-Go DNS Engine (UDP · TCP · DoH · DoT)</span>
         <span class="hidden md:inline-flex items-center gap-1.5">
+          <kbd id="kbdRunKey" class="kbd-cap">Ctrl+↵</kbd> Run
+          <kbd class="kbd-cap">R</kbd> Refresh
           <kbd class="kbd-cap">/</kbd> Search
           <kbd id="kbdSimpleKey" class="kbd-cap">Alt+1</kbd> Simple
           <kbd id="kbdProKey" class="kbd-cap">Alt+2</kbd> Pro
-          <kbd class="kbd-cap">Esc</kbd> Close
+          <kbd class="kbd-cap">Esc</kbd> Close/Stop
         </span>
       </div>
       <div class="font-mono text-muted">SPDX-License-Identifier: GPL-3.0-or-later</div>
@@ -499,7 +501,7 @@
           <img src="icon.svg" alt="Resolv" class="w-9 h-9 rounded-xl border-hairline" />
           <div>
             <h3 class="text-sm font-semibold text-primary">Resolv</h3>
-            <p id="aboutVersionArch" class="font-mono text-[11px] text-secondary">v1.3.0 · Cross-Platform Portable App</p>
+            <p id="aboutVersionArch" class="font-mono text-[11px] text-secondary">v1.4.0 · Cross-Platform Portable App</p>
           </div>
         </div>
         <button type="button" data-close-modal="aboutModal" class="modal-close" aria-label="Close">✕</button>
@@ -554,7 +556,7 @@
       <div class="mt-4 grid grid-cols-2 gap-2.5 shrink-0">
         <div class="subtile px-3 py-2">
           <div class="text-micro font-mono uppercase">Installed Version</div>
-          <div id="updateCurrentVer" class="mt-0.5 font-mono text-sm font-semibold text-primary">v1.3.0</div>
+          <div id="updateCurrentVer" class="mt-0.5 font-mono text-sm font-semibold text-primary">v1.4.0</div>
         </div>
         <div class="subtile px-3 py-2">
           <div class="text-micro font-mono uppercase">Latest on GitHub</div>
@@ -694,7 +696,7 @@
 
         <div>
           <label for="setUncachedBase" class="block text-secondary mb-1">Uncached Test Base Domain</label>
-          <input id="setUncachedBase" type="text" placeholder="resbench.invalid" class="input-field w-full font-mono" />
+          <input id="setUncachedBase" type="text" placeholder="example.com" class="input-field w-full font-mono" />
           <p class="mt-1 text-[11px] text-muted">Queries random UUID subdomains under this zone to measure uncached upstream resolution.</p>
         </div>
 

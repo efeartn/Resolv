@@ -26,8 +26,22 @@ func systemdResolvedActive(ctx context.Context) bool {
 	return err == nil
 }
 
+func detectDisplaySession(getenv func(string) string) string {
+	sess := strings.TrimSpace(getenv("XDG_SESSION_TYPE"))
+	if getenv("WAYLAND_DISPLAY") != "" || strings.EqualFold(sess, "wayland") {
+		return "Wayland"
+	}
+	if getenv("DISPLAY") != "" || strings.EqualFold(sess, "x11") {
+		return "X11"
+	}
+	return ""
+}
+
 func detect(ctx context.Context) (*Info, error) {
-	info := &Info{OSName: osRelease()}
+	info := &Info{
+		OSName:  osRelease(),
+		Display: detectDisplaySession(os.Getenv),
+	}
 	defDev, gateway := defaultRoute(ctx)
 	info.Gateway = gateway
 
@@ -278,7 +292,7 @@ func nmDeviceDNS(ctx context.Context, dev string) []string {
 }
 
 func nmConnManual(ctx context.Context, conn string) bool {
-	out, err := run(ctx, "nmcli", "-t", "-f", "ipv4.dns,ipv4.ignore-auto-dns", "connection", "show", "id", conn)
+	out, err := run(ctx, "nmcli", "-t", "-f", "ipv4.dns,ipv4.ignore-auto-dns,ipv6.dns,ipv6.ignore-auto-dns", "connection", "show", "id", conn)
 	if err != nil {
 		return false
 	}
@@ -288,8 +302,15 @@ func nmConnManual(ctx context.Context, conn string) bool {
 			continue
 		}
 		v := strings.TrimSpace(strings.Join(f[1:], ":"))
-		if (f[0] == "ipv4.dns" && v != "" && v != "--") || (f[0] == "ipv4.ignore-auto-dns" && v == "yes") {
-			return true
+		switch f[0] {
+		case "ipv4.dns", "ipv6.dns":
+			if v != "" && v != "--" {
+				return true
+			}
+		case "ipv4.ignore-auto-dns", "ipv6.ignore-auto-dns":
+			if v == "yes" {
+				return true
+			}
 		}
 	}
 	return false
@@ -366,6 +387,8 @@ func applyDNS(ctx context.Context, iface *Adapter, servers []string) error {
 		args := []string{"nmcli", "connection", "modify", "id", shellQuote(iface.Connection)}
 		if len(v4) > 0 {
 			args = append(args, "ipv4.dns", shellQuote(strings.Join(v4, " ")), "ipv4.ignore-auto-dns", "yes")
+		} else if len(v6) > 0 {
+			args = append(args, "ipv4.dns", "''", "ipv4.ignore-auto-dns", "no")
 		}
 		if len(v6) > 0 {
 			args = append(args, "ipv6.dns", shellQuote(strings.Join(v6, " ")), "ipv6.ignore-auto-dns", "yes")
