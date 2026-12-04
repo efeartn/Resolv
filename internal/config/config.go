@@ -8,6 +8,7 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -21,8 +22,18 @@ const (
 	settingsFile      = "settings.json"
 	customFile        = "custom_resolvers.json"
 	historyFile       = "history.json"
+	dnsBackupFile     = "dns_backups.json"
 	defaultMaxHistory = 25
 )
+
+// DNSBackup stores an adapter's prior DNS configuration before Resolv modifies it.
+type DNSBackup struct {
+	AdapterID   string    `json:"adapterId"`
+	AdapterName string    `json:"adapterName"`
+	DNSManual   bool      `json:"dnsManual"`
+	Addresses   []string  `json:"addresses,omitempty"`
+	SavedAt     time.Time `json:"savedAt"`
+}
 
 // Settings stores all persistent user preferences and benchmark defaults.
 type Settings struct {
@@ -154,7 +165,11 @@ func writeJSONAtomic(path string, v any) error {
 	if err := os.WriteFile(tmp, b, 0o644); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // LoadSettings reads settings.json or returns DefaultSettings when absent.
@@ -355,4 +370,74 @@ func dirFileLocked(name string) (string, error) {
 		return "", err
 	}
 	return filepath.Join(dir, name), nil
+}
+
+func loadDNSBackupsLocked() (map[string]DNSBackup, error) {
+	p, err := dirFileLocked(dnsBackupFile)
+	if err != nil {
+		return map[string]DNSBackup{}, err
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return map[string]DNSBackup{}, nil
+		}
+		return map[string]DNSBackup{}, err
+	}
+	var out map[string]DNSBackup
+	if err := json.Unmarshal(b, &out); err != nil {
+		return map[string]DNSBackup{}, err
+	}
+	if out == nil {
+		out = map[string]DNSBackup{}
+	}
+	return out, nil
+}
+
+// LoadDNSBackups returns saved pre-switch DNS configurations keyed by adapter ID.
+func LoadDNSBackups() (map[string]DNSBackup, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	return loadDNSBackupsLocked()
+}
+
+// SaveDNSBackup atomically stores the prior DNS configuration for b.AdapterID.
+func SaveDNSBackup(b DNSBackup) error {
+	if b.AdapterID == "" {
+		return errors.New("adapter ID is required for DNS backup")
+	}
+	b.Addresses = append([]string(nil), b.Addresses...)
+	if b.SavedAt.IsZero() {
+		b.SavedAt = time.Now().UTC()
+	}
+	mu.Lock()
+	defer mu.Unlock()
+
+	backups, _ := loadDNSBackupsLocked()
+	backups[b.AdapterID] = b
+	p, err := dirFileLocked(dnsBackupFile)
+	if err != nil {
+		return err
+	}
+	return writeJSONAtomic(p, backups)
+}
+
+// DeleteDNSBackup removes a saved DNS backup for adapterID when restored.
+func DeleteDNSBackup(adapterID string) error {
+	if adapterID == "" {
+		return nil
+	}
+	mu.Lock()
+	defer mu.Unlock()
+
+	backups, _ := loadDNSBackupsLocked()
+	if _, ok := backups[adapterID]; !ok {
+		return nil
+	}
+	delete(backups, adapterID)
+	p, err := dirFileLocked(dnsBackupFile)
+	if err != nil {
+		return err
+	}
+	return writeJSONAtomic(p, backups)
 }

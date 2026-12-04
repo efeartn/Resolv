@@ -83,12 +83,30 @@ func parseMacDNSServers(out string) []string {
 	return cleanIPs(strings.Fields(out))
 }
 
+func parseSwVers(out string) string {
+	var name, ver string
+	for _, line := range strings.Split(out, "\n") {
+		k, v, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		val := strings.TrimSpace(v)
+		switch strings.TrimSpace(k) {
+		case "ProductName":
+			name = val
+		case "ProductVersion":
+			ver = val
+		}
+	}
+	return strings.TrimSpace(strings.TrimSpace(name) + " " + strings.TrimSpace(ver))
+}
+
 func detect(ctx context.Context) (*Info, error) {
 	info := &Info{Backend: "networksetup"}
 
-	name, _ := run(ctx, swVers, "-productName")
-	ver, _ := run(ctx, swVers, "-productVersion")
-	info.OSName = strings.TrimSpace(strings.TrimSpace(name) + " " + strings.TrimSpace(ver))
+	if svOut, err := run(ctx, swVers); err == nil {
+		info.OSName = parseSwVers(svOut)
+	}
 
 	defDev, gateway := defaultRouteDarwin(ctx)
 

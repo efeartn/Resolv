@@ -206,6 +206,7 @@ func detect(ctx context.Context) (*Info, error) {
 		}
 		return a.Metric < b.Metric
 	})
+	var fallback []Adapter
 	for _, a := range d.Adapters {
 		iface := Adapter{
 			ID:        strconv.Itoa(a.Index),
@@ -221,9 +222,15 @@ func detect(ctx context.Context) (*Info, error) {
 		}
 		// Hide disconnected/virtual noise (Hyper-V, VPN taps) unless it is all we have.
 		if !(a.Hardware && !a.Virtual) && a.Gateway == "" {
+			if len(iface.IPv4) > 0 || len(iface.IPv6) > 0 || len(iface.DNS) > 0 {
+				fallback = append(fallback, iface)
+			}
 			continue
 		}
 		info.Interfaces = append(info.Interfaces, iface)
+	}
+	if len(info.Interfaces) == 0 && len(fallback) > 0 {
+		info.Interfaces = fallback
 	}
 	if len(info.Interfaces) == 0 {
 		return info, ErrNoInterface

@@ -87,7 +87,7 @@ Standalone binaries are automatically compiled and published by GitHub Actions o
 
 </details>
 
-> **What's New in [`v1.4.0`](https://github.com/efeartn/Resolv/releases/tag/v1.4.0):** Added native **Linux Wayland** support (pure-Wayland `GDK_BACKEND`, NVIDIA & VM DMA-BUF blank-screen mitigation, Wails native clipboard & external URL handling, and Wayland/X11 badge readout), **Linux ARM64 (`resolv-linux-arm64`)** portable builds, **Active OS DNS row highlighting + `<1s` single-resolver Quick Re-test**, **History trend comparison & one-click Re-apply**, **power-user keyboard shortcuts** (`Ctrl/Cmd+Enter`, `R`, `Esc`), **IPv6 & MAC cross-OS detection fixes**, and deep **RAM/CPU/DOM/concurrency optimizations**. See [CHANGELOG.md](./CHANGELOG.md).
+> **What's New in [`v1.5.0`](https://github.com/efeartn/Resolv/releases/tag/v1.5.0):** Fixed the static CSS `.hidden` cascade bug (restoring Simple View sparklines, desktop button labels, and footer shortcuts), added the built-in **DNS Lookup Lab** (`A`/`AAAA`/`CNAME`/`MX`/`TXT`/`NS` over UDP/DoH/DoT/TCP + AdBlock detection), **One-Click Undo / Restore Previous DNS**, **Side-by-Side Resolver Compare**, **Pro-only Custom Cached Domains & Presets** (`Gaming`, `Streaming`, `Developer`), **Pro sort direction toggle**, Windows VM adapter fallback, single-process macOS `sw_vers` parsing, atomic JSON backup cleanup, and fast warm-up abort on dead resolvers. See [CHANGELOG.md](./CHANGELOG.md).
 
 ---
 
@@ -164,6 +164,7 @@ In addition to auto-detecting your **Current System DNS** and **Local Router / G
 | :--- | :--- |
 | `Ctrl+Enter` (`⌘↵`) | Run full DNS benchmark |
 | `R` | Refresh active network adapter & system DNS state |
+| `L` | Open **DNS Lookup Lab** (live multi-resolver query tool) |
 | `/` or `Ctrl+K` (`⌘K`) | Focus quick resolver search / filter bar |
 | `Alt+1` (`⌥1`) | Switch to **Simple View** |
 | `Alt+2` (`⌥2`) | Switch to **Pro / Nerd Telemetry View** |
@@ -203,6 +204,8 @@ Resolv/
     │   ├── transport.go            # UDP :53, TCP :53, DoH (RFC 8484), DoT :853 queriers
     │   ├── stats.go                # Avg, Min, Max, Median, P95, Jitter (σ), Loss, Samples
     │   ├── engine.go               # Warm-up, live streaming pool, QuickVerify & summarizer
+    │   ├── lookup.go               # Concurrent dig-style multi-resolver DNS Lookup Lab
+    │   ├── lookup_test.go          # Lookup sanitization & response classification tests
     │   ├── integrity.go            # DNSSEC, AdBlock sinkhole, and ISP Hijack probes
     │   ├── export.go               # JSON, CSV, and Markdown report exporters
     │   └── engine_test.go          # Automated unit & integration tests

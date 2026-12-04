@@ -161,7 +161,7 @@ func TestNormalizeAndSkippedAndLiveProgress(t *testing.T) {
 
 	// UDP-only run on a DoH-only resolver should mark status="skipped", not "failed".
 	dohOnly := Resolver{ID: "dohonly", Name: "DoH Only", Category: CategoryPrivacy, Source: SourceBuiltin, DoH: "https://example.com/dns-query"}
-	rep := Run(context.Background(), []Resolver{dohOnly}, Options{Protocols: []string{"udp"}, Queries: 1, CheckIntegrity: false}, "1.4.0", nil)
+	rep := Run(context.Background(), []Resolver{dohOnly}, Options{Protocols: []string{"udp"}, Queries: 1, CheckIntegrity: false}, "1.5.0", nil)
 	if len(rep.Results) != 1 || rep.Results[0].Status != "skipped" {
 		t.Fatalf("expected skipped status for DoH-only resolver in UDP mode, got %+v", rep.Results)
 	}
@@ -214,7 +214,7 @@ func TestNormalizeAndSkippedAndLiveProgress(t *testing.T) {
 		StaggerMs:      0,
 		TimeoutMs:      1000,
 		CheckIntegrity: false,
-	}, "1.4.0", func(p Progress) {
+	}, "1.5.0", func(p Progress) {
 		if len(p.Partial) > 0 {
 			partialCount++
 		}
@@ -381,7 +381,7 @@ func TestUDPQuerierReusesClientAndCheckIntegrityReusesWarmQuerier(t *testing.T) 
 	}
 
 	dotRep := &Report{
-		Version: "1.4.0",
+		Version: "1.5.0",
 		Options: Options{Protocols: []string{"udp", "doh", "dot"}, Queries: 5, TimeoutMs: 2000},
 		Results: []*ServerResult{{
 			Resolver: Builtin()[0],
@@ -396,6 +396,35 @@ func TestUDPQuerierReusesClientAndCheckIntegrityReusesWarmQuerier(t *testing.T) 
 	md, err := Export(dotRep, "md")
 	if err != nil || !strings.Contains(md, "| DoT |") || !strings.Contains(md, "19.40") {
 		t.Fatalf("expected Markdown export to include DoT column when ProtoDoT tested, got err=%v md:\n%s", err, md)
+	}
+}
+
+func TestParseCustomNormalizationAndOptionsCachedDomains(t *testing.T) {
+	// Port :53 stripped + canonical ID independent of token order
+	r1, err := ParseCustom("Port53", "1.1.1.1:53 1.0.0.1 https://cloudflare-dns.com/dns-query")
+	if err != nil {
+		t.Fatalf("ParseCustom with :53 failed: %v", err)
+	}
+	r2, err := ParseCustom("Reordered", "https://cloudflare-dns.com/dns-query 1.0.0.1 1.1.1.1")
+	if err != nil {
+		t.Fatalf("ParseCustom reordered failed: %v", err)
+	}
+	if r1.ID != r2.ID {
+		t.Fatalf("expected canonical identical custom IDs, got %q vs %q", r1.ID, r2.ID)
+	}
+	if _, err := ParseCustom("Bad", "0.0.0.0"); err == nil {
+		t.Fatal("expected unspecified IP 0.0.0.0 to be rejected")
+	}
+	if _, err := ParseCustom("BadV6", "::"); err == nil {
+		t.Fatal("expected unspecified IPv6 :: to be rejected")
+	}
+
+	opts := Options{
+		CachedDomains: []string{" Cloudflare.COM. ", "google.com", "cloudflare.com", ".example.org.", "bad domain.com", ""},
+	}
+	opts.Normalize()
+	if len(opts.CachedDomains) != 3 || opts.CachedDomains[0] != "cloudflare.com" || opts.CachedDomains[2] != "example.org" {
+		t.Fatalf("unexpected normalized CachedDomains: %+v", opts.CachedDomains)
 	}
 }
 

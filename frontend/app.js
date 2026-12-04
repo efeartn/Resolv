@@ -4,18 +4,29 @@
 (() => {
   'use strict';
 
+  const DOMAIN_PRESETS = {
+    default: ['cloudflare.com', 'google.com', 'apple.com'],
+    gaming: ['steampowered.com', 'discord.com', 'epicgames.com'],
+    streaming: ['netflix.com', 'youtube.com', 'twitch.tv'],
+    developer: ['github.com', 'npmjs.org', 'pkg.go.dev']
+  };
+
   // Application UI State
   const state = {
-    version: '1.4.0',
+    version: '1.5.0',
     mode: 'simple',            // 'simple' | 'pro'
     categoryFilter: 'all',     // 'all' | 'Privacy' | 'Ad-blocking' | 'Standard' | 'Family' | 'Custom'
     searchQuery: '',           // free-text filter
     sortBy: 'rank',            // 'rank' | 'avg' | 'doh' | 'p95' | 'cached' | 'uncached' | 'jitter'
+    sortDir: 'asc',            // 'asc' | 'desc'
     running: false,
     mutating: false,
+    lookupRunning: false,
     retestingIds: new Set(),   // Resolver IDs currently running quick re-test
     expandedIds: new Set(),    // Resolver IDs expanded in Simple Mode
+    compareIds: [],            // Up to 3 resolver IDs selected for side-by-side comparison
     network: null,
+    lastBackup: null,
     resolvers: [],
     report: null,
     liveResults: null,         // Streaming partial results during benchmark
@@ -90,6 +101,14 @@
     async ResetDNS() {
       if (hasWails()) return window.go.main.App.ResetDNS();
       return demoBridge.resetDNS();
+    },
+    async RestorePreviousDNS() {
+      if (hasWails()) return window.go.main.App.RestorePreviousDNS();
+      return demoBridge.restorePreviousDNS();
+    },
+    async LookupDomain(req) {
+      if (hasWails()) return window.go.main.App.LookupDomain(req);
+      return demoBridge.lookupDomain(req);
     },
     async FlushCache() {
       if (hasWails()) return window.go.main.App.FlushCache();
@@ -329,6 +348,25 @@
     return `<span class="badge-pill badge-rose font-mono font-semibold">${SVG_WARN}<span>Hijacked</span></span>`;
   }
 
+  let toastTimer = null;
+  let toastKind = 'info';
+  function clearToastTimer() {
+    if (toastTimer) {
+      clearTimeout(toastTimer);
+      toastTimer = null;
+    }
+  }
+  function scheduleToastAutoHide(delayMs = 5500) {
+    clearToastTimer();
+    if (toastKind === 'error') return;
+    toastTimer = setTimeout(() => {
+      const el = $('statusToast');
+      if (el && !el.matches(':hover')) {
+        el.classList.add('hidden');
+      }
+    }, delayMs);
+  }
+
   function showToast(message, kind = 'info') {
     const el = $('statusToast');
     const txt = $('statusToastText');
@@ -337,9 +375,29 @@
       error: 'toast-banner toast-error px-4 py-3 text-xs flex items-center justify-between gap-3',
       info: 'toast-banner toast-info px-4 py-3 text-xs flex items-center justify-between gap-3'
     };
-    el.className = styles[kind] || styles.info;
+    toastKind = kind || 'info';
+    el.className = styles[toastKind] || styles.info;
     txt.textContent = message;
     el.classList.remove('hidden');
+    scheduleToastAutoHide(5500);
+  }
+
+  function renderBackupControl() {
+    const btn = $('restoreDnsBtn');
+    const sep = $('restoreDnsSep');
+    if (!btn || !sep) return;
+    const active = state.network && state.network.active;
+    const b = state.lastBackup;
+    const matches = Boolean(b && active && b.adapterId === active.id);
+    btn.classList.toggle('hidden', !matches);
+    sep.classList.toggle('hidden', !matches);
+    if (matches) {
+      const prevLabel = b.dnsManual && Array.isArray(b.addresses) && b.addresses.length > 0
+        ? b.addresses.join(', ')
+        : 'Automatic (DHCP)';
+      btn.title = `Undo last DNS change on ${active.name} (restore: ${prevLabel})`;
+      btn.textContent = b.dnsManual ? 'Undo DNS' : 'Undo DHCP';
+    }
   }
 
   // Render Network Header Card & Offline State
@@ -402,6 +460,7 @@
       ? net.systemDns.join(', ')
       : (active && active.dns && active.dns.length > 0 ? active.dns.join(', ') : 'None detected');
     $('currentDnsValue').textContent = sysDns;
+    renderBackupControl();
     renderVerifyBadge();
   }
 
@@ -603,7 +662,14 @@
           default: return item.rank || 999995;
         }
       };
-      return [...filtered].sort((a, b) => metric(a) - metric(b));
+      return [...filtered].sort((a, b) => {
+        const ma = metric(a);
+        const mb = metric(b);
+        const aTerm = ma >= 999996;
+        const bTerm = mb >= 999996;
+        if (aTerm || bTerm) return ma - mb;
+        return state.sortDir === 'desc' ? (mb - ma) : (ma - mb);
+      });
     }
     return state.resolvers
       .filter((r) => (cat === 'all' || r.category === cat) && matchesSearch(r))
@@ -658,6 +724,11 @@
   function renderResults() {
     renderBanners();
     renderTablesOnly();
+  }
+
+  function compareToggleBtnHTML(resolverId, small = false) {
+    const selected = state.compareIds.includes(resolverId);
+    return `<button type="button" data-compare-toggle="${escapeHTML(resolverId)}" title="${selected ? 'Remove from side-by-side comparison' : 'Select for side-by-side comparison (up to 3)'}" class="btn-compare ${small ? 'btn-compare-sm' : ''} ${selected ? 'is-selected' : ''} font-mono">${selected ? 'Selected' : 'Compare'}</button>`;
   }
 
   function renderSimpleList(items, maxCeiling, sysAvg, activeIPSet) {
@@ -723,6 +794,8 @@
                   ? `<span class="badge-pill badge-rose font-mono">Unreachable</span>`
                   : `<span class="badge-latency ${latencyBadgeClass(avg)} font-mono font-semibold" title="Primary avg · P95 ${(item.overall.p95Ms || avg).toFixed(1)} ms">${avg.toFixed(1)} ms</span>`
             }
+
+            ${compareToggleBtnHTML(r.id, false)}
 
             <button type="button" data-retest-resolver="${escapeHTML(r.id)}" ${isRetesting || state.running ? 'disabled' : ''}
               title="Run quick single-resolver speed test (&lt;1s)" class="btn-retest font-mono">${isRetesting ? 'Testing…' : 'Retest'}</button>
@@ -887,7 +960,8 @@
     const sortTh = (label, colKey, alignRight = true, extraClass = '') => {
       const sorted = state.sortBy === colKey;
       const alignCls = alignRight ? 'text-right' : '';
-      return `<th class="py-3 px-2.5 ${alignCls} th-sortable ${extraClass} ${sorted ? 'is-sorted' : ''}" data-sort-col="${colKey}" title="Sort by ${escapeHTML(label)}"><span class="inline-flex items-center gap-1">${label}${sorted ? SVG_SORT : ''}</span></th>`;
+      const dirHint = sorted ? (state.sortDir === 'desc' ? ' (descending — click to reverse)' : ' (ascending — click to reverse)') : '';
+      return `<th class="py-3 px-2.5 ${alignCls} th-sortable ${extraClass} ${sorted ? 'is-sorted' : ''}" data-sort-col="${colKey}" title="Sort by ${escapeHTML(label)}${dirHint}"><span class="inline-flex items-center gap-1">${label}${sorted ? `<span class="${state.sortDir === 'desc' ? 'sort-icon-desc inline-flex' : 'inline-flex'}">${SVG_SORT}</span>` : ''}</span></th>`;
     };
     if (headRow) {
       headRow.innerHTML = `
@@ -971,6 +1045,7 @@
         <td class="py-3 px-2.5">${hijackBadgeHTML(item.hijack)}</td>
         <td class="py-3 px-3 text-right">
           <div class="inline-flex items-center gap-1.5">
+            ${compareToggleBtnHTML(r.id, true)}
             <button type="button" data-retest-resolver="${escapeHTML(r.id)}" ${isRetesting || state.running ? 'disabled' : ''} title="Quick single-resolver test (&lt;1s)" class="btn-retest btn-retest-sm font-mono">${isRetesting ? '…' : 'Retest'}</button>
             ${canApply ? `<button type="button" data-apply-resolver="${escapeHTML(r.id)}" class="btn-apply btn-apply-sm">Apply</button>` : ''}
             <button type="button" data-copy-resolver="${escapeHTML(r.id)}" class="btn-chip font-mono" title="Copy DNS addresses &amp; DoH/DoT">Copy</button>
@@ -1008,7 +1083,9 @@
       workers: (state.defaultOptions && state.defaultOptions.workers) || 12,
       staggerMs: (state.defaultOptions && state.defaultOptions.staggerMs) || 12,
       protocols: protos.length > 0 ? protos : ['udp', 'doh'],
-      cachedDomains: (state.defaultOptions && state.defaultOptions.cachedDomains) || ['cloudflare.com', 'google.com', 'apple.com'],
+      cachedDomains: (state.settings && state.settings.options && Array.isArray(state.settings.options.cachedDomains) && state.settings.options.cachedDomains.length > 0)
+        ? state.settings.options.cachedDomains
+        : ((state.defaultOptions && state.defaultOptions.cachedDomains) || DOMAIN_PRESETS.default),
       uncachedBase,
       checkIntegrity: Boolean($('optIntegrity').checked)
     };
@@ -1170,6 +1247,9 @@
     }
     try {
       const res = await backend.ApplyResolver(resolverId);
+      if (res.backup) {
+        state.lastBackup = res.backup;
+      }
       if (res.network) {
         state.network = res.network;
         renderNetwork();
@@ -1306,6 +1386,43 @@
     });
   }
 
+  function parseDomainListText(raw) {
+    const tokens = String(raw || '').split(/[\s,;]+/).map((s) => s.trim().replace(/^\.+|\.+$/g, '').toLowerCase()).filter(Boolean);
+    const out = [];
+    const seen = new Set();
+    for (const d of tokens) {
+      if (!seen.has(d) && !d.includes('/')) {
+        seen.add(d);
+        out.push(d);
+        if (out.length >= 10) break;
+      }
+    }
+    return out;
+  }
+
+  function detectDomainPresetKey(domains) {
+    const clean = (Array.isArray(domains) ? domains : []).map((s) => String(s || '').trim().toLowerCase()).filter(Boolean);
+    for (const [key, list] of Object.entries(DOMAIN_PRESETS)) {
+      if (clean.length === list.length && clean.every((d, idx) => d === list[idx])) {
+        return key;
+      }
+    }
+    return 'custom';
+  }
+
+  function highlightSettingsDomainPreset(domains) {
+    const activeKey = detectDomainPresetKey(domains);
+    document.querySelectorAll('[data-domain-preset]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.domainPreset === activeKey);
+    });
+  }
+
+  function syncSettingsDomainModeUI() {
+    const isPro = state.mode === 'pro';
+    if ($('settingsProSection')) $('settingsProSection').classList.toggle('hidden', !isPro);
+    if ($('settingsBaseHint')) $('settingsBaseHint').classList.toggle('hidden', isPro);
+  }
+
   function syncOptionsToProBar(opts) {
     if (!opts) return;
     const protos = new Set(opts.protocols || ['udp', 'doh']);
@@ -1314,6 +1431,9 @@
     });
     if ($('optTimeout') && opts.timeoutMs) $('optTimeout').value = String(opts.timeoutMs);
     if ($('optIntegrity')) $('optIntegrity').checked = opts.checkIntegrity !== false;
+    if ($('optDomainPreset')) {
+      $('optDomainPreset').value = detectDomainPresetKey(opts.cachedDomains || DOMAIN_PRESETS.default);
+    }
     syncSpeedPresetUI(opts.queries || 10);
   }
 
@@ -1364,7 +1484,7 @@
 
   function renderUpdateModal(errorMsg = '') {
     const info = state.updateInfo;
-    $('updateCurrentVer').textContent = `v${state.version || '1.4.0'}`;
+    $('updateCurrentVer').textContent = `v${state.version || '1.5.0'}`;
     $('updateLatestVer').textContent = info && info.version ? `v${info.version}` : '—';
 
     const badge = $('updateModalBadge');
@@ -1571,6 +1691,7 @@
   function openSettingsModal() {
     const s = state.settings || {};
     const o = s.options || state.defaultOptions;
+    const domains = Array.isArray(o.cachedDomains) && o.cachedDomains.length > 0 ? o.cachedDomains : DOMAIN_PRESETS.default;
     $('setAutoCheckUpdates').checked = s.autoCheckUpdates !== false;
     const protos = new Set(o.protocols || ['udp', 'doh']);
     document.querySelectorAll('[data-set-proto]').forEach((cb) => {
@@ -1578,9 +1699,14 @@
     });
     $('setDefaultQueries').value = String(o.queries || 10);
     $('setDefaultTimeout').value = String(o.timeoutMs || 2000);
+    if ($('setCachedDomains')) {
+      $('setCachedDomains').value = domains.join(', ');
+    }
+    highlightSettingsDomainPreset(domains);
     $('setUncachedBase').value = o.uncachedBase || 'example.com';
     $('setCheckIntegrity').checked = o.checkIntegrity !== false;
     $('settingsConfigDir').textContent = state.configDir || 'OS User Config Directory / Resolv';
+    syncSettingsDomainModeUI();
     $('settingsModal').classList.remove('hidden');
   }
 
@@ -1589,6 +1715,16 @@
     if (protos.length === 0) {
       showToast('Select at least one default DNS protocol.', 'error');
       return;
+    }
+    const existingDomains = (state.settings && state.settings.options && Array.isArray(state.settings.options.cachedDomains) && state.settings.options.cachedDomains.length > 0)
+      ? state.settings.options.cachedDomains
+      : ((state.defaultOptions && state.defaultOptions.cachedDomains) || DOMAIN_PRESETS.default);
+    let nextDomains = existingDomains;
+    let nextUncached = ((state.defaultOptions && state.defaultOptions.uncachedBase) || 'example.com').trim();
+    if (state.mode === 'pro') {
+      const parsed = $('setCachedDomains') ? parseDomainListText($('setCachedDomains').value) : [];
+      nextDomains = parsed.length > 0 ? parsed : DOMAIN_PRESETS.default;
+      nextUncached = ($('setUncachedBase').value || 'example.com').trim();
     }
     const payload = {
       ...state.settings,
@@ -1601,7 +1737,8 @@
         queries: Number($('setDefaultQueries').value) || 10,
         timeoutMs: Number($('setDefaultTimeout').value) || 2000,
         protocols: protos,
-        uncachedBase: ($('setUncachedBase').value || 'example.com').trim(),
+        cachedDomains: nextDomains,
+        uncachedBase: nextUncached,
         checkIntegrity: Boolean($('setCheckIntegrity').checked)
       }
     };
@@ -1618,6 +1755,297 @@
       showToast('Settings saved to persistent config.', 'success');
     } catch (err) {
       showToast(`Failed to save settings: ${err.message || err}`, 'error');
+    }
+  }
+
+  // Side-by-Side Resolver Compare
+  function resolveCompareItems() {
+    const source = getSourceList();
+    return state.compareIds.map((id) => {
+      if (source) {
+        const hit = source.find((x) => x.resolver && x.resolver.id === id);
+        if (hit) return hit;
+      }
+      const r = state.resolvers.find((x) => x.id === id);
+      if (!r) return null;
+      return {
+        resolver: r,
+        rank: 0,
+        status: 'pending',
+        overall: null,
+        cached: null,
+        uncached: null,
+        protocols: {},
+        dnssec: 'unknown',
+        filtering: { checked: false, blocksAds: false },
+        hijack: { status: 'unknown' }
+      };
+    }).filter(Boolean);
+  }
+
+  function renderCompareDock() {
+    const dock = $('compareDock');
+    const chips = $('compareDockChips');
+    const countEl = $('compareDockCount');
+    if (!dock || !chips || !countEl) return;
+
+    const validIds = state.compareIds.filter((id) => state.resolvers.some((r) => r.id === id) || (getSourceList() || []).some((x) => x.resolver && x.resolver.id === id));
+    if (validIds.length !== state.compareIds.length) {
+      state.compareIds = validIds;
+    }
+
+    countEl.textContent = String(state.compareIds.length);
+    dock.classList.toggle('hidden', state.compareIds.length === 0);
+    if (state.compareIds.length === 0) {
+      chips.innerHTML = '';
+      return;
+    }
+    const items = resolveCompareItems();
+    chips.innerHTML = items.map((item) => `
+      <span class="compare-chip font-mono">
+        <span class="truncate max-w-[150px]">${escapeHTML(item.resolver.name)}</span>
+        <button type="button" data-remove-compare="${escapeHTML(item.resolver.id)}" class="compare-chip-remove" aria-label="Remove from compare">✕</button>
+      </span>
+    `).join('');
+  }
+
+  function toggleCompareId(resolverId) {
+    if (!resolverId) return;
+    const idx = state.compareIds.indexOf(resolverId);
+    if (idx >= 0) {
+      state.compareIds.splice(idx, 1);
+    } else {
+      if (state.compareIds.length >= 3) {
+        showToast('You can compare up to 3 resolvers side-by-side. Remove one to add another.', 'info');
+        return;
+      }
+      state.compareIds.push(resolverId);
+    }
+    renderCompareDock();
+    renderTablesOnly();
+    if ($('compareModal') && !$('compareModal').classList.contains('hidden')) {
+      renderCompareModal();
+    }
+  }
+
+  function renderCompareModal() {
+    const container = $('compareMatrixContainer');
+    if (!container) return;
+    const items = resolveCompareItems();
+    if (items.length === 0) {
+      container.innerHTML = `<div class="subtile p-8 text-center text-secondary">Select 2–3 resolvers using “Compare” to view metrics side-by-side.</div>`;
+      return;
+    }
+    const bestMinIndex = (vals) => {
+      let bestVal = Infinity;
+      let bestIdx = -1;
+      vals.forEach((v, i) => {
+        if (typeof v === 'number' && !Number.isNaN(v) && v >= 0 && v < bestVal) {
+          bestVal = v;
+          bestIdx = i;
+        }
+      });
+      return bestIdx;
+    };
+    const metricRow = (label, extractor, fmtFn, zeroValid = false) => {
+      const nums = items.map((it) => extractor(it));
+      const validNums = nums.map((v) => (typeof v === 'number' && (zeroValid ? v >= 0 : v > 0) ? v : null));
+      const bestIdx = bestMinIndex(validNums);
+      const cells = items.map((it, i) => {
+        const v = validNums[i];
+        const cls = (i === bestIdx && validNums.filter((x) => x !== null).length > 1) ? 'compare-best' : 'text-primary';
+        return `<td class="font-mono text-right ${cls}">${v === null ? '<span class="text-muted">—</span>' : fmtFn(v, it)}</td>`;
+      }).join('');
+      return `<tr><td class="compare-metric-label font-mono uppercase">${escapeHTML(label)}</td>${cells}</tr>`;
+    };
+    const protoNum = (it, p) => {
+      const pr = it.protocols && it.protocols[p] && it.protocols[p].combined;
+      return pr && pr.received > 0 ? pr.avgMs : null;
+    };
+    const activeIPSet = getActiveSystemIPSet();
+
+    container.innerHTML = `
+      <table class="compare-table text-xs">
+        <thead>
+          <tr class="compare-col-head">
+            <th class="text-left font-mono text-micro uppercase text-muted">Metric</th>
+            ${items.map((it) => {
+              const r = it.resolver;
+              const isAct = isActiveSystemResolver(r, activeIPSet);
+              return `<th class="text-right">
+                <div class="flex items-center justify-end gap-1.5">
+                  ${isAct ? `<span class="badge-pill badge-active-dns font-mono">${SVG_CHECK}<span>Active</span></span>` : ''}
+                  <span class="font-semibold text-sm text-primary">${escapeHTML(r.name)}</span>
+                </div>
+                <div class="mt-0.5 flex items-center justify-end gap-1.5">
+                  ${categoryBadgeHTML(r.category, r.deprecated)}
+                  <span class="font-mono text-[10px] text-muted truncate max-w-[150px]">${escapeHTML(formatPrimaryEndpoint(r))}</span>
+                </div>
+              </th>`;
+            }).join('')}
+          </tr>
+        </thead>
+        <tbody>
+          ${metricRow('Overall Avg', (it) => it.overall && it.overall.received > 0 ? it.overall.avgMs : null, (v) => `${v.toFixed(2)} ms`)}
+          ${metricRow('P95 Latency', (it) => it.overall && it.overall.received > 0 ? (it.overall.p95Ms || it.overall.maxMs) : null, (v) => `${v.toFixed(1)} ms`)}
+          ${metricRow('Cached Edge', (it) => it.cached && it.cached.received > 0 ? it.cached.avgMs : null, (v) => `${v.toFixed(2)} ms`)}
+          ${metricRow('Uncached UUID', (it) => it.uncached && it.uncached.received > 0 ? it.uncached.avgMs : null, (v) => `${v.toFixed(2)} ms`)}
+          ${metricRow('Jitter (σ)', (it) => it.overall && it.overall.received > 0 ? it.overall.jitterMs : null, (v) => `${v.toFixed(2)} ms`, true)}
+          ${metricRow('Packet Loss', (it) => it.overall && it.overall.sent > 0 ? it.overall.lossPct : null, (v) => `${v.toFixed(0)}%`, true)}
+          ${metricRow('UDP :53', (it) => protoNum(it, 'udp'), (v) => `${v.toFixed(2)} ms`)}
+          ${metricRow('DoH (Encrypted)', (it) => protoNum(it, 'doh'), (v) => `${v.toFixed(2)} ms`)}
+          ${metricRow('DoT :853', (it) => protoNum(it, 'dot'), (v) => `${v.toFixed(2)} ms`)}
+          ${metricRow('TCP :53', (it) => protoNum(it, 'tcp'), (v) => `${v.toFixed(2)} ms`)}
+          <tr>
+            <td class="compare-metric-label font-mono uppercase">DNSSEC</td>
+            ${items.map((it) => `<td class="text-right">${dnssecBadgeHTML(it.dnssec)}</td>`).join('')}
+          </tr>
+          <tr>
+            <td class="compare-metric-label font-mono uppercase">Ad-Blocking</td>
+            ${items.map((it) => `<td class="text-right">${adBlockBadgeHTML(it.filtering)}</td>`).join('')}
+          </tr>
+          <tr>
+            <td class="compare-metric-label font-mono uppercase">Hijack Integrity</td>
+            ${items.map((it) => `<td class="text-right">${hijackBadgeHTML(it.hijack)}</td>`).join('')}
+          </tr>
+          <tr>
+            <td class="compare-metric-label font-mono uppercase">Action</td>
+            ${items.map((it) => `<td class="text-right">
+              <div class="inline-flex items-center gap-1.5">
+                <button type="button" data-retest-resolver="${escapeHTML(it.resolver.id)}" ${state.running ? 'disabled' : ''} class="btn-retest btn-retest-sm font-mono">Retest</button>
+                ${isResolverApplicable(it.resolver) ? `<button type="button" data-apply-resolver="${escapeHTML(it.resolver.id)}" class="btn-apply btn-apply-sm">Apply</button>` : ''}
+              </div>
+            </td>`).join('')}
+          </tr>
+        </tbody>
+      </table>
+    `;
+  }
+
+  function openCompareModal() {
+    if (state.compareIds.length === 0) {
+      showToast('Select at least one resolver with “Compare” first.', 'info');
+      return;
+    }
+    renderCompareModal();
+    $('compareModal').classList.remove('hidden');
+  }
+
+  async function quickTestCompareSelected() {
+    const btn = $('compareQuickTestBtn');
+    const ids = [...state.compareIds];
+    if (ids.length === 0 || state.running) return;
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Testing…';
+    }
+    try {
+      for (const id of ids) {
+        await retestResolverById(id);
+      }
+      renderCompareModal();
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Quick Test Selected';
+      }
+    }
+  }
+
+  // DNS Lookup Lab
+  function openLookupModal(presetDomain = '') {
+    $('lookupModal').classList.remove('hidden');
+    const input = $('lookupDomainInput');
+    if (presetDomain && input) input.value = presetDomain;
+    setTimeout(() => { if (input) input.focus(); }, 25);
+  }
+
+  function renderLookupResults(resp) {
+    const meta = $('lookupStatusMeta');
+    const box = $('lookupResultsContainer');
+    if (!resp) return;
+    const rows = Array.isArray(resp.results) ? resp.results : [];
+    const blockedCount = rows.filter((r) => r.blocked).length;
+    const okCount = rows.filter((r) => r.status === 'ok').length;
+    meta.textContent = `${resp.domain} · ${resp.recordType} over ${String(resp.protocol || 'udp').toUpperCase()} · ${okCount} resolved${blockedCount > 0 ? ` · ${blockedCount} blocked` : ''}`;
+
+    if (rows.length === 0) {
+      box.innerHTML = `<div class="subtile p-6 text-center text-secondary">No resolvers matched the query scope.</div>`;
+      return;
+    }
+
+    box.innerHTML = rows.map((r) => {
+      let statusBadge = `<span class="badge-pill badge-neutral font-mono">${escapeHTML(r.rcode || r.status)}</span>`;
+      if (r.status === 'ok') {
+        statusBadge = `<span class="badge-pill badge-emerald font-mono">${SVG_CHECK}<span>${escapeHTML(r.rcode || 'NOERROR')}</span></span>`;
+      } else if (r.status === 'blocked' || r.blocked) {
+        statusBadge = `<span class="badge-pill badge-purple font-mono">${SVG_SHIELD}<span>Blocked (${escapeHTML(r.blockMethod || 'filtered')})</span></span>`;
+      } else if (r.status === 'nxdomain') {
+        statusBadge = `<span class="badge-pill badge-amber font-mono">NXDOMAIN</span>`;
+      } else if (r.status === 'error') {
+        statusBadge = `<span class="badge-pill badge-rose font-mono">${escapeHTML(r.rcode || 'Error')}</span>`;
+      } else if (r.status === 'skipped') {
+        statusBadge = `<span class="badge-pill badge-neutral font-mono">Skipped</span>`;
+      }
+
+      const answers = Array.isArray(r.answers) && r.answers.length > 0
+        ? r.answers.map((a) => `<button type="button" data-copy-value="${escapeHTML(a.value)}" data-copy-label="${escapeHTML(a.type)}" class="lookup-answer-pill" title="Click to copy · TTL ${a.ttl}s"><span>${escapeHTML(a.value)}</span><span class="text-muted text-[10px]">${a.ttl}s</span></button>`).join('')
+        : `<span class="text-[11px] font-mono text-secondary">${escapeHTML(r.error || (r.status === 'ok' ? 'No records returned (NODATA)' : 'No answer records'))}</span>`;
+
+      return `
+        <div class="lookup-row space-y-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="font-semibold text-primary">${escapeHTML(r.resolverName)}</span>
+              <span class="font-mono text-[11px] text-muted">${escapeHTML(r.endpoint || '')}</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5">
+              ${r.dnssec ? `<span class="badge-pill badge-emerald font-mono" title="DNSSEC Authenticated Data (AD) bit set">${SVG_CHECK}<span>AD</span></span>` : ''}
+              ${statusBadge}
+              ${r.latencyMs > 0 ? `<span class="badge-latency ${latencyBadgeClass(r.latencyMs)} font-mono">${r.latencyMs.toFixed(1)} ms</span>` : ''}
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-1.5">${answers}</div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  async function runLookupQuery() {
+    if (state.lookupRunning) return;
+    const domain = ($('lookupDomainInput') && $('lookupDomainInput').value || '').trim();
+    if (!domain) {
+      showToast('Enter a domain name to query.', 'error');
+      return;
+    }
+    const recordType = ($('lookupTypeSelect') && $('lookupTypeSelect').value) || 'A';
+    const protocol = ($('lookupProtoSelect') && $('lookupProtoSelect').value) || 'udp';
+    const scope = ($('lookupScopeSelect') && $('lookupScopeSelect').value) || 'key';
+    const btn = $('runLookupBtn');
+    state.lookupRunning = true;
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Querying…';
+    }
+    $('lookupStatusMeta').textContent = `Querying ${domain} (${recordType} over ${protocol.toUpperCase()})…`;
+    try {
+      const resp = await backend.LookupDomain({
+        domain,
+        recordType,
+        protocol,
+        resolverIds: [scope],
+        timeoutMs: 2500
+      });
+      renderLookupResults(resp);
+    } catch (err) {
+      $('lookupStatusMeta').textContent = `Lookup failed: ${err.message || err}`;
+      $('lookupResultsContainer').innerHTML = `<div class="banner-danger p-3 text-rose-soft font-mono">${escapeHTML(err.message || String(err))}</div>`;
+    } finally {
+      state.lookupRunning = false;
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Run Query';
+      }
     }
   }
 
@@ -1647,8 +2075,8 @@
     $('modeSimpleBtn').addEventListener('click', () => setMode('simple'));
     $('modeProBtn').addEventListener('click', () => setMode('pro'));
 
+    let searchTimer = null;
     if ($('searchResolverInput')) {
-      let searchTimer = null;
       $('searchResolverInput').addEventListener('input', (e) => {
         state.searchQuery = e.target.value;
         if ($('clearSearchBtn')) {
@@ -1660,6 +2088,7 @@
     }
     if ($('clearSearchBtn')) {
       $('clearSearchBtn').addEventListener('click', () => {
+        clearTimeout(searchTimer);
         if ($('searchResolverInput')) {
           $('searchResolverInput').value = '';
           $('searchResolverInput').focus();
@@ -1671,6 +2100,7 @@
     if ($('sortSelect')) {
       $('sortSelect').addEventListener('change', (e) => {
         state.sortBy = e.target.value;
+        state.sortDir = 'asc';
         persistUiPreferences();
         renderTablesOnly();
       });
@@ -1699,6 +2129,7 @@
         });
         if ($('exportDropdown')) $('exportDropdown').classList.add('hidden');
         if (inInput && e.target.id === 'searchResolverInput') {
+          clearTimeout(searchTimer);
           e.target.value = '';
           state.searchQuery = '';
           e.target.blur();
@@ -1718,6 +2149,11 @@
       if (!inInput && !anyModalOpen && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'r') {
         e.preventDefault();
         doRefreshNet();
+        return;
+      }
+      if (!inInput && !anyModalOpen && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'l') {
+        e.preventDefault();
+        openLookupModal();
         return;
       }
       if (!inInput && !anyModalOpen && (e.key === '/' || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k'))) {
@@ -1764,6 +2200,9 @@
       btn.textContent = 'Resetting…';
       try {
         const res = await backend.ResetDNS();
+        if (res.backup) {
+          state.lastBackup = res.backup;
+        }
         if (res.network) {
           state.network = res.network;
           renderNetwork();
@@ -1785,6 +2224,40 @@
         btn.textContent = orig;
       }
     });
+
+    if ($('restoreDnsBtn')) {
+      $('restoreDnsBtn').addEventListener('click', async () => {
+        if (state.mutating) return;
+        state.mutating = true;
+        const btn = $('restoreDnsBtn');
+        const orig = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = 'Restoring…';
+        try {
+          const res = await backend.RestorePreviousDNS();
+          state.lastBackup = res.backup || null;
+          if (res.network) {
+            state.network = res.network;
+          }
+          renderNetwork();
+          renderTablesOnly();
+          if (res.success) {
+            showToast(res.message, 'success');
+            verifyCurrentDNS({ prefixMessage: res.message });
+          } else if (res.needsManual) {
+            openManualFallbackModal(res);
+          } else {
+            showToast(res.message || 'Could not restore previous DNS.', 'error');
+          }
+        } catch (err) {
+          showToast(`Error restoring DNS: ${err.message || err}`, 'error');
+        } finally {
+          state.mutating = false;
+          btn.disabled = false;
+          if (!state.lastBackup) btn.textContent = orig;
+        }
+      });
+    }
 
     $('flushCacheBtn').addEventListener('click', async () => {
       if (state.mutating) return;
@@ -1813,7 +2286,16 @@
       if (id) openCopyModalForResolver(id);
     });
 
-    $('statusToastClose').addEventListener('click', () => $('statusToast').classList.add('hidden'));
+    $('statusToastClose').addEventListener('click', () => {
+      clearToastTimer();
+      $('statusToast').classList.add('hidden');
+    });
+    $('statusToast').addEventListener('mouseenter', clearToastTimer);
+    $('statusToast').addEventListener('mouseleave', () => {
+      if (!$('statusToast').classList.contains('hidden')) {
+        scheduleToastAutoHide(2200);
+      }
+    });
 
     $('categoryFilterGroup').addEventListener('click', (e) => {
       const btn = e.target.closest('[data-cat]');
@@ -1835,10 +2317,26 @@
       }
       const sortCol = e.target.closest('[data-sort-col]');
       if (sortCol) {
-        state.sortBy = sortCol.dataset.sortCol;
+        const col = sortCol.dataset.sortCol;
+        if (state.sortBy === col) {
+          state.sortDir = state.sortDir === 'desc' ? 'asc' : 'desc';
+        } else {
+          state.sortBy = col;
+          state.sortDir = 'asc';
+        }
         if ($('sortSelect')) $('sortSelect').value = state.sortBy;
         persistUiPreferences();
         renderTablesOnly();
+        return;
+      }
+      const cmpToggle = e.target.closest('[data-compare-toggle]');
+      if (cmpToggle) {
+        toggleCompareId(cmpToggle.dataset.compareToggle);
+        return;
+      }
+      const cmpRemove = e.target.closest('[data-remove-compare]');
+      if (cmpRemove) {
+        toggleCompareId(cmpRemove.dataset.removeCompare);
         return;
       }
       const copyValBtn = e.target.closest('[data-copy-value]');
@@ -1850,7 +2348,10 @@
       }
       const retestBtn = e.target.closest('[data-retest-resolver]');
       if (retestBtn) {
-        retestResolverById(retestBtn.dataset.retestResolver);
+        await retestResolverById(retestBtn.dataset.retestResolver);
+        if ($('compareModal') && !$('compareModal').classList.contains('hidden')) {
+          renderCompareModal();
+        }
         return;
       }
       const histApplyBtn = e.target.closest('[data-history-apply]');
@@ -1875,6 +2376,10 @@
         const rmId = rmBtn.dataset.removeCustom;
         const list = await backend.RemoveCustomResolver(rmId);
         state.resolvers = list;
+        if (state.compareIds.includes(rmId)) {
+          state.compareIds = state.compareIds.filter((x) => x !== rmId);
+          renderCompareDock();
+        }
         if (state.report && Array.isArray(state.report.results)) {
           state.report.results = state.report.results.filter((item) => item.resolver.id !== rmId);
         }
@@ -1931,9 +2436,72 @@
       el.addEventListener('change', syncAndPersistProOptions);
     });
 
+    if ($('optDomainPreset')) {
+      $('optDomainPreset').addEventListener('change', (e) => {
+        const key = e.target.value;
+        if (key === 'custom') {
+          openSettingsModal();
+          return;
+        }
+        const presetDomains = DOMAIN_PRESETS[key];
+        if (!presetDomains) return;
+        if (!state.settings.options) state.settings.options = { ...state.defaultOptions };
+        state.settings.options.cachedDomains = [...presetDomains];
+        state.defaultOptions = { ...state.settings.options };
+        persistUiPreferences();
+        showToast(`Cached test domains set to ${key} preset (${presetDomains.join(', ')}).`, 'info');
+      });
+    }
+
+    document.querySelectorAll('[data-domain-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const preset = DOMAIN_PRESETS[btn.dataset.domainPreset];
+        if (!preset || !$('setCachedDomains')) return;
+        $('setCachedDomains').value = preset.join(', ');
+        highlightSettingsDomainPreset(preset);
+      });
+    });
+    if ($('setCachedDomains')) {
+      $('setCachedDomains').addEventListener('input', (e) => {
+        highlightSettingsDomainPreset(parseDomainListText(e.target.value));
+      });
+    }
+    if ($('switchProFromSettingsBtn')) {
+      $('switchProFromSettingsBtn').addEventListener('click', () => {
+        setMode('pro');
+        syncSettingsDomainModeUI();
+      });
+    }
+
+    if ($('openCompareModalBtn')) $('openCompareModalBtn').addEventListener('click', openCompareModal);
+    if ($('clearCompareBtn')) {
+      $('clearCompareBtn').addEventListener('click', () => {
+        state.compareIds = [];
+        renderCompareDock();
+        renderTablesOnly();
+      });
+    }
+    if ($('compareQuickTestBtn')) $('compareQuickTestBtn').addEventListener('click', quickTestCompareSelected);
+
+    if ($('openLookupModalBtn')) $('openLookupModalBtn').addEventListener('click', () => openLookupModal());
+    if ($('lookupForm')) {
+      $('lookupForm').addEventListener('submit', (e) => {
+        e.preventDefault();
+        runLookupQuery();
+      });
+    }
+    document.querySelectorAll('[data-lookup-sample]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if ($('lookupDomainInput')) $('lookupDomainInput').value = btn.dataset.lookupSample || '';
+        if ($('lookupTypeSelect') && btn.dataset.lookupType) $('lookupTypeSelect').value = btn.dataset.lookupType;
+        runLookupQuery();
+      });
+    });
+
     $('openCustomModalBtn').addEventListener('click', () => {
       $('customDnsError').classList.add('hidden');
       $('customDnsModal').classList.remove('hidden');
+      setTimeout(() => { if ($('customNameInput')) $('customNameInput').focus(); }, 25);
     });
     $('openAboutModalBtn').addEventListener('click', () => $('aboutModal').classList.remove('hidden'));
     $('openHistoryModalBtn').addEventListener('click', openHistoryModal);
@@ -2039,9 +2607,10 @@
 
   function applyBootstrap(b) {
     if (!b) return;
-    state.version = b.version || '1.4.0';
+    state.version = b.version || '1.5.0';
     state.configDir = b.configDir || '';
     state.report = b.lastReport || null;
+    state.lastBackup = b.lastBackup || null;
     $('appVersionBadge').textContent = `v${state.version}`;
     if (b.network) {
       state.network = b.network;
@@ -2068,6 +2637,7 @@
 
     renderNetwork();
     renderResults();
+    renderCompareDock();
   }
 
   // Standalone Browser Demo Bridge (only used when previewed outside Wails webview)
@@ -2181,9 +2751,10 @@
       };
     };
 
+    let demoBackup = null;
     return {
-      getBootstrap: () => ({ version: '1.4.0', configDir: '~/.config/Resolv (Preview)', network: demoNet, resolvers, settings: demoSettings, defaultOptions: demoSettings.options }),
-      selectInterface: () => ({ version: '1.4.0', configDir: '~/.config/Resolv (Preview)', network: demoNet, resolvers, settings: demoSettings, defaultOptions: demoSettings.options }),
+      getBootstrap: () => ({ version: '1.5.0', configDir: '~/.config/Resolv (Preview)', network: demoNet, lastBackup: demoBackup, resolvers, settings: demoSettings, defaultOptions: demoSettings.options }),
+      selectInterface: () => ({ version: '1.5.0', configDir: '~/.config/Resolv (Preview)', network: demoNet, lastBackup: demoBackup, resolvers, settings: demoSettings, defaultOptions: demoSettings.options }),
       addCustomResolver(name, input) {
         if (!input) throw new Error('Enter an IPv4/IPv6 address or DoH URL');
         resolvers = [...resolvers, { id: 'custom-' + Date.now(), name: name || input, category: 'Custom', source: 'custom', ipv4: [input] }];
@@ -2218,11 +2789,11 @@
         return { result: res };
       },
       checkForUpdates: () => ({
-        currentVersion: '1.4.0',
-        version: '1.4.0',
-        tagName: 'v1.4.0',
-        title: 'Resolv v1.4.0',
-        body: '- Auto-updater with SHA-256 verification\n- Live streaming benchmark results\n- Persistent settings and benchmark history',
+        currentVersion: '1.5.0',
+        version: '1.5.0',
+        tagName: 'v1.5.0',
+        title: 'Resolv v1.5.0',
+        body: '- DNS Lookup Lab & Side-by-Side Resolver Compare\n- One-Click Undo Previous DNS\n- Pro-only Custom Cached Domains & Sparkline CSS fix',
         htmlUrl: 'https://github.com/efeartn/Resolv/releases',
         isAvailable: false,
         assetReady: true,
@@ -2259,7 +2830,7 @@
           topResults: results.slice(0, 5).map((r) => ({ name: r.resolver.name, category: r.resolver.category, avgMs: r.overall.avgMs, p95Ms: r.overall.p95Ms, jitterMs: r.overall.jitterMs, lossPct: r.overall.lossPct }))
         });
         return {
-          version: '1.4.0',
+          version: '1.5.0',
           durationMs: 1420,
           options: opts,
           results,
@@ -2279,16 +2850,51 @@
       applyResolver(id) {
         const r = resolvers.find((x) => x.id === id);
         if (!r || !r.ipv4) return { success: false, message: 'No IPv4 addresses available.' };
+        demoBackup = { adapterId: demoNet.active.id, adapterName: demoNet.active.name, dnsManual: demoNet.active.dnsManual, addresses: [...demoNet.active.dns], savedAt: new Date().toISOString() };
         demoNet.systemDns = r.ipv4;
         demoNet.active.dns = r.ipv4;
         demoNet.active.dnsManual = true;
-        return { success: true, message: `Applied ${r.name} (${r.ipv4.join(', ')}) to Wi-Fi and flushed DNS cache.`, addresses: r.ipv4, network: demoNet };
+        return { success: true, message: `Applied ${r.name} (${r.ipv4.join(', ')}) to Wi-Fi and flushed DNS cache.`, addresses: r.ipv4, network: demoNet, backup: demoBackup };
       },
       resetDNS() {
+        demoBackup = { adapterId: demoNet.active.id, adapterName: demoNet.active.name, dnsManual: demoNet.active.dnsManual, addresses: [...demoNet.active.dns], savedAt: new Date().toISOString() };
         demoNet.systemDns = ['192.168.1.1'];
         demoNet.active.dns = ['192.168.1.1'];
         demoNet.active.dnsManual = false;
-        return { success: true, message: 'Reset Wi-Fi to automatic (DHCP) DNS and flushed resolver cache.', network: demoNet };
+        return { success: true, message: 'Reset Wi-Fi to automatic (DHCP) DNS and flushed resolver cache.', network: demoNet, backup: demoBackup };
+      },
+      restorePreviousDNS() {
+        if (!demoBackup) return { success: false, message: 'No previous DNS backup saved for Wi-Fi.' };
+        const b = demoBackup;
+        demoBackup = null;
+        if (b.dnsManual && b.addresses && b.addresses.length > 0) {
+          demoNet.systemDns = [...b.addresses];
+          demoNet.active.dns = [...b.addresses];
+          demoNet.active.dnsManual = true;
+          return { success: true, message: `Restored previous static DNS (${b.addresses.join(', ')}) on Wi-Fi.`, addresses: b.addresses, network: demoNet, backup: null };
+        }
+        demoNet.systemDns = ['192.168.1.1'];
+        demoNet.active.dns = ['192.168.1.1'];
+        demoNet.active.dnsManual = false;
+        return { success: true, message: 'Restored Wi-Fi to previous automatic (DHCP) DNS.', network: demoNet, backup: null };
+      },
+      lookupDomain(req) {
+        const domain = String(req.domain || 'example.com').trim().toLowerCase();
+        const rtype = String(req.recordType || 'A').toUpperCase();
+        const proto = String(req.protocol || 'udp').toLowerCase();
+        const samplePool = resolvers.slice(0, 6);
+        const results = samplePool.map((r, i) => {
+          const isBlocker = r.id === 'adguard' || r.id === 'controld-adblock' || r.id === 'dns4eu-adblock';
+          if (domain.includes('doubleclick') && isBlocker) {
+            return { resolverId: r.id, resolverName: r.name, endpoint: `${(r.ipv4 && r.ipv4[0]) || r.doh}:53`, protocol: proto, status: 'blocked', rcode: 'NOERROR', latencyMs: 14.2 + i * 2, dnssec: true, blocked: true, blockMethod: 'sinkhole-ip', answers: [{ name: domain, type: rtype, ttl: 60, value: '0.0.0.0' }] };
+          }
+          if (domain.includes('dnssec-failed')) {
+            return { resolverId: r.id, resolverName: r.name, endpoint: `${(r.ipv4 && r.ipv4[0]) || r.doh}:53`, protocol: proto, status: 'error', rcode: 'SERVFAIL', latencyMs: 18.4 + i * 2, dnssec: false, error: 'SERVFAIL' };
+          }
+          const val = rtype === 'MX' ? `10 mail.${domain}` : rtype === 'TXT' ? 'v=spf1 -all' : rtype === 'AAAA' ? '2606:4700::1111' : '104.16.132.229';
+          return { resolverId: r.id, resolverName: r.name, endpoint: `${(r.ipv4 && r.ipv4[0]) || r.doh}:53`, protocol: proto, status: 'ok', rcode: 'NOERROR', latencyMs: 11.2 + i * 3.1, dnssec: true, blocked: false, answers: [{ name: domain, type: rtype, ttl: 300, value: val }] };
+        });
+        return { domain, recordType: rtype, protocol: proto, results };
       },
       exportReport(r, fmt) {
         if (fmt === 'json') return JSON.stringify(r, null, 2);

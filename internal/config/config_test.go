@@ -136,3 +136,53 @@ func TestHistoryAppendCapAndClear(t *testing.T) {
 		t.Fatalf("expected empty history after clear, got %d", len(empty))
 	}
 }
+
+func TestDNSBackupPersistence(t *testing.T) {
+	withTempConfigDir(t)
+
+	initial, err := LoadDNSBackups()
+	if err != nil {
+		t.Fatalf("LoadDNSBackups initial failed: %v", err)
+	}
+	if len(initial) != 0 {
+		t.Fatalf("expected empty backups initially, got %+v", initial)
+	}
+
+	b1 := DNSBackup{
+		AdapterID:   "12",
+		AdapterName: "Wi-Fi",
+		DNSManual:   true,
+		Addresses:   []string{"9.9.9.9", "149.112.112.112"},
+	}
+	b2 := DNSBackup{
+		AdapterID:   "eth0",
+		AdapterName: "Ethernet",
+		DNSManual:   false,
+		Addresses:   []string{"192.168.1.1"},
+	}
+	if err := SaveDNSBackup(b1); err != nil {
+		t.Fatalf("SaveDNSBackup b1 failed: %v", err)
+	}
+	if err := SaveDNSBackup(b2); err != nil {
+		t.Fatalf("SaveDNSBackup b2 failed: %v", err)
+	}
+
+	loaded, err := LoadDNSBackups()
+	if err != nil {
+		t.Fatalf("LoadDNSBackups reload failed: %v", err)
+	}
+	if len(loaded) != 2 || !loaded["12"].DNSManual || len(loaded["12"].Addresses) != 2 || loaded["12"].SavedAt.IsZero() {
+		t.Fatalf("unexpected loaded backups: %+v", loaded)
+	}
+
+	if err := DeleteDNSBackup("12"); err != nil {
+		t.Fatalf("DeleteDNSBackup failed: %v", err)
+	}
+	after, err := LoadDNSBackups()
+	if err != nil {
+		t.Fatalf("LoadDNSBackups after delete failed: %v", err)
+	}
+	if len(after) != 1 || after["eth0"].AdapterName != "Ethernet" {
+		t.Fatalf("unexpected backups after deleting adapter 12: %+v", after)
+	}
+}

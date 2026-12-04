@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 )
@@ -311,9 +312,18 @@ func ParseCustom(name, input string) (Resolver, error) {
 			}
 			r.DoT = host
 		default:
-			ip := net.ParseIP(strings.Trim(t, "[]"))
+			raw := strings.TrimSpace(t)
+			ip := net.ParseIP(strings.Trim(raw, "[]"))
+			if ip == nil {
+				if host, port, splitErr := net.SplitHostPort(raw); splitErr == nil && port == "53" {
+					ip = net.ParseIP(strings.Trim(host, "[]"))
+				}
+			}
 			if ip == nil {
 				return r, fmt.Errorf("%q is not a valid IP address, DoH URL or tls:// host", t)
+			}
+			if ip.IsUnspecified() {
+				return r, fmt.Errorf("unspecified IP address %q cannot be used as a DNS resolver", t)
 			}
 			if ip.To4() != nil {
 				r.IPv4 = appendUnique(r.IPv4, ip.String())
@@ -332,7 +342,17 @@ func ParseCustom(name, input string) (Resolver, error) {
 		name = name[:48]
 	}
 	r.Name = name
-	sum := sha1.Sum([]byte(strings.Join(tokens, "|")))
+	canonTokens := make([]string, 0, len(r.IPv4)+len(r.IPv6)+2)
+	canonTokens = append(canonTokens, r.IPv4...)
+	canonTokens = append(canonTokens, r.IPv6...)
+	if r.DoH != "" {
+		canonTokens = append(canonTokens, "doh:"+r.DoH)
+	}
+	if r.DoT != "" {
+		canonTokens = append(canonTokens, "dot:"+r.DoT)
+	}
+	sort.Strings(canonTokens)
+	sum := sha1.Sum([]byte(strings.Join(canonTokens, "|")))
 	r.ID = "custom-" + hex.EncodeToString(sum[:])[:10]
 	return r, nil
 }

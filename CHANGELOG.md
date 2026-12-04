@@ -3,6 +3,21 @@
 All notable changes to **Resolv** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.5.0] - 2026-12-04
+
+### Added
+- **DNS Lookup Lab (`L`):** Built-in `dig`-style multi-resolver inspection modal (`LookupDomain` in `internal/dns/lookup.go`) supporting `A`, `AAAA`, `CNAME`, `MX`, `TXT`, and `NS` records over `UDP`, `DoH`, `DoT`, and `TCP`, displaying live TTLs, click-to-copy answers, DNSSEC `AD` flags, and `REFUSED` / sinkhole-IP blocking status.
+- **One-Click Undo / Restore Previous DNS:** Automatically persists the prior static or DHCP DNS configuration per adapter (`dns_backups.json`) before switching or resetting, exposing a one-click **Undo DNS** / **Undo DHCP** button (`RestorePreviousDNS`) with manual fallback if elevation is cancelled.
+- **Side-by-Side Resolver Compare:** Select up to 3 resolvers from Simple View or Pro Telemetry to inspect metrics head-to-head in a dedicated comparison matrix with per-row best-value highlighting, inline quick re-testing, and one-click Apply.
+- **Power-User Custom Cached Domains & Presets:** Added `Default`, `Gaming`, `Streaming`, `Developer`, and custom cached-domain presets in Pro Telemetry (`#proConfigBar`) and the Pro section of Settings (hidden in Base/Simple mode), validated and deduplicated in `Options.Normalize()`.
+- **Pro Sort Direction Toggle & Auto-Dismiss Toasts:** Clicking an active Pro table column header toggles ascending/descending sort while keeping pending/failed/skipped rows at the bottom; `success` and `info` status toasts auto-dismiss after 5.5s with pause-on-hover.
+
+### Fixed
+- **CSS `.hidden` Cascade Override:** Removed `!important` from `.hidden` and ordered it cleanly before `@media` breakpoints in `frontend/styles.css`, restoring Simple View latency sparklines (`hidden sm:block`), desktop header button labels (`hidden md:inline`, `hidden lg:inline`), divider (`hidden xl:inline`), and footer keyboard shortcut caps (`hidden md:inline-flex`).
+- **Windows VM Adapter Fallback & macOS `sw_vers` Efficiency:** Preserved non-gateway virtual adapters as a fallback when no physical hardware adapter is present (`net_windows.go`), and combined two `sw_vers` spawns into a single parsed `sw_vers` call (`net_darwin.go`).
+- **Atomic Config Cleanup & Custom Resolver Normalization:** Removed orphan `.tmp` files when `os.Rename` fails (`config.go`), stripped optional `:53` ports and rejected unspecified `0.0.0.0`/`::` IPs in `ParseCustom` with canonical order-independent IDs, and returned explicit duplicate errors in `AddCustomResolver`.
+- **Single-Test Report Initialization & Search Debounce:** Initialized backend `lastReport` on pre-benchmark `QuickTestResolver` runs for seamless exports, shared the search debounce timer cleanly across Clear/`Escape`, auto-focused modal inputs, and exited `warmup()` early when a querier hits timeout or unreachable errors.
+
 ## [v1.4.0] - 2026-11-29
 
 ### Added

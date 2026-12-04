@@ -49,3 +49,10 @@ func TestParseMacDNSServersLocalized(t *testing.T) {
 		t.Fatalf("parseMacDNSServers mismatch: got %v, want %v", got, want)
 	}
 }
+
+func TestParseSwVers(t *testing.T) {
+	sample := "ProductName:\t\tmacOS\nProductVersion:\t\t15.2\nBuildVersion:\t\t24C101\n"
+	if got := parseSwVers(sample); got != "macOS 15.2" {
+		t.Fatalf("parseSwVers mismatch: got %q, want %q", got, "macOS 15.2")
+	}
+}

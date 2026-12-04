@@ -71,9 +71,25 @@ func (o *Options) Normalize() {
 	if o.StaggerMs < 0 {
 		o.StaggerMs = d.StaggerMs
 	}
-	if len(o.CachedDomains) == 0 {
-		o.CachedDomains = d.CachedDomains
+	var cleanDomains []string
+	seenDom := map[string]bool{}
+	for _, raw := range o.CachedDomains {
+		dom := strings.ToLower(strings.Trim(strings.TrimSpace(raw), "."))
+		if dom == "" || strings.ContainsAny(dom, " \t\r\n/") {
+			continue
+		}
+		if !seenDom[dom] {
+			seenDom[dom] = true
+			cleanDomains = append(cleanDomains, dom)
+			if len(cleanDomains) >= 10 {
+				break
+			}
+		}
 	}
+	if len(cleanDomains) == 0 {
+		cleanDomains = d.CachedDomains
+	}
+	o.CachedDomains = cleanDomains
 	o.UncachedBase = strings.Trim(strings.TrimSpace(o.UncachedBase), ".")
 	if o.UncachedBase == "" {
 		o.UncachedBase = d.UncachedBase
@@ -294,9 +310,18 @@ func warmup(ctx context.Context, servers []*serverState, opts Options, progress 
 			defer wg.Done()
 			defer func() { <-sem }()
 			for _, d := range opts.CachedDomains {
+				if ctx.Err() != nil {
+					break
+				}
 				qctx, cancel := context.WithTimeout(ctx, opts.timeout())
-				_, _, _ = q.exchange(qctx, newQuery(d, mdns.TypeA, false))
+				_, _, err := q.exchange(qctx, newQuery(d, mdns.TypeA, false))
 				cancel()
+				if err != nil {
+					kind := classifyError(err)
+					if ctx.Err() != nil || kind == "timeout" || kind == "unreachable" {
+						break
+					}
+				}
 			}
 			n := atomic.AddInt64(&done, 1)
 			progress(Progress{Phase: "warmup", Done: int(n), Total: total, Message: "Warming up connections"})
