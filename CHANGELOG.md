@@ -3,6 +3,18 @@
 All notable changes to **Resolv** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.5.1] - 2026-12-10
+
+### Improved
+- **UI & Modal Polish:** Made `customDnsModal`, `manualFallbackModal`, `aboutModal`, and `settingsModal` scroll-safe (`max-h-[85vh]`) so footer buttons never clip at minimum window height (`620px`); added `role="tab"`, `aria-selected`, `aria-expanded`, `aria-sort`, hover tooltips on truncated readouts/KPIs, click-to-copy on active System DNS, active-DNS `Apply` button cues, refresh icon spin, subtle modal entrance animation (`prefers-reduced-motion` aware), bottom scroll clearance for the Compare Dock, and one-click **Reset Filters** on empty results.
+- **Strict Base vs. Pro Settings Separation:** Moved `Default Protocols Tested` and `Query Timeout (ms)` into the Pro-only section of Settings, and preserved hidden Pro options when saving settings from Simple View.
+- **Lookup Lab & Preview Parity:** Wrapped long TXT records cleanly in Lookup Lab, guarded sample query clicks during active lookups with dimming feedback, hid error/skipped latency badges, used safe POSIX single-quoting in `buildQuickCommand()`, and aligned `demoBridge` with backend multi-token custom parsing, cancellation, and scope behavior.
+
+### Fixed
+- **Hijack Check False Positives (`internal/dns/integrity.go`):** Updated `crossProviderCheck` with `sameProvider()` (`/24` prefix awareness) and `SourceSystem`/`SourceGateway` filtering so same-provider variants (e.g., `1.1.1.1` vs `1.1.1.2`) and router forwarders no longer trigger false `Hijacked` flags.
+- **Offline Network Refresh & Post-Switch Sync (`app.go`, `frontend/app.js`):** Fixed `RefreshNetwork()` rejecting Wails promises on `ErrNoInterface` so offline state renders properly, returned refreshed `Resolvers` on `Apply`/`Reset`/`Restore`, and synchronized recommendation headlines on Undo/Reset.
+- **Compare Matrix & Markdown Export (`frontend/app.js`, `internal/dns/export.go`):** Fixed Compare tie highlighting (suppressing false best-value highlights when all resolvers tie, e.g., `0%` loss), required 2+ resolvers to launch Compare, synced Compare modal `Retest` state, added null guards in `renderProTable`, and emitted `—` instead of `0.00` for non-active rows in Markdown exports.
+
 ## [v1.5.0] - 2026-12-04
 
 ### Added

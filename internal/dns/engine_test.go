@@ -161,7 +161,7 @@ func TestNormalizeAndSkippedAndLiveProgress(t *testing.T) {
 
 	// UDP-only run on a DoH-only resolver should mark status="skipped", not "failed".
 	dohOnly := Resolver{ID: "dohonly", Name: "DoH Only", Category: CategoryPrivacy, Source: SourceBuiltin, DoH: "https://example.com/dns-query"}
-	rep := Run(context.Background(), []Resolver{dohOnly}, Options{Protocols: []string{"udp"}, Queries: 1, CheckIntegrity: false}, "1.5.0", nil)
+	rep := Run(context.Background(), []Resolver{dohOnly}, Options{Protocols: []string{"udp"}, Queries: 1, CheckIntegrity: false}, "1.5.1", nil)
 	if len(rep.Results) != 1 || rep.Results[0].Status != "skipped" {
 		t.Fatalf("expected skipped status for DoH-only resolver in UDP mode, got %+v", rep.Results)
 	}
@@ -214,7 +214,7 @@ func TestNormalizeAndSkippedAndLiveProgress(t *testing.T) {
 		StaggerMs:      0,
 		TimeoutMs:      1000,
 		CheckIntegrity: false,
-	}, "1.5.0", func(p Progress) {
+	}, "1.5.1", func(p Progress) {
 		if len(p.Partial) > 0 {
 			partialCount++
 		}
@@ -381,7 +381,7 @@ func TestUDPQuerierReusesClientAndCheckIntegrityReusesWarmQuerier(t *testing.T) 
 	}
 
 	dotRep := &Report{
-		Version: "1.5.0",
+		Version: "1.5.1",
 		Options: Options{Protocols: []string{"udp", "doh", "dot"}, Queries: 5, TimeoutMs: 2000},
 		Results: []*ServerResult{{
 			Resolver: Builtin()[0],
@@ -476,5 +476,91 @@ func TestLookupBuiltinByIPAndStatsOptsAndQuickTestResolver(t *testing.T) {
 	}
 	if res.Protocols[ProtoDoH] == nil || len(res.Protocols[ProtoDoH].Cached.Samples) != 0 || len(res.Protocols[ProtoDoH].Combined.Samples) != 4 {
 		t.Fatalf("expected cached sample series omitted and combined samples retained: %+v", res.Protocols[ProtoDoH])
+	}
+}
+
+func TestCrossProviderCheckNoFalsePositives(t *testing.T) {
+	// 1. Same-provider variants (1.1.1.1 vs 1.1.1.2) sharing UDP egress with differing DoH egress must stay clean.
+	cfStd := Resolver{ID: "cloudflare", Name: "Cloudflare", Category: CategoryPrivacy, Source: SourceBuiltin, IPv4: []string{"1.1.1.1"}}
+	cfMal := Resolver{ID: "cloudflare-security", Name: "Cloudflare Malware", Category: CategoryPrivacy, Source: SourceBuiltin, IPv4: []string{"1.1.1.2"}}
+	sameProvResults := []*ServerResult{
+		{
+			Resolver: cfStd,
+			Hijack:   HijackResult{Status: HijackClean, UDPEgress: "172.68.10.5", DoHEgress: "172.69.20.5"},
+		},
+		{
+			Resolver: cfMal,
+			Hijack:   HijackResult{Status: HijackClean, UDPEgress: "172.68.10.6", DoHEgress: "172.69.21.5"},
+		},
+	}
+	crossProviderCheck(sameProvResults)
+	if sameProvResults[0].Hijack.Status != HijackClean || sameProvResults[1].Hijack.Status != HijackClean {
+		t.Fatalf("same-provider variants should not flag each other: %+v / %+v", sameProvResults[0].Hijack, sameProvResults[1].Hijack)
+	}
+
+	// 2. System DNS (router forwarding to Cloudflare) sharing UDP egress with Cloudflare must not flag Cloudflare.
+	sysDNS := Resolver{ID: "system-dns", Name: "Current System DNS", Category: CategorySystem, Source: SourceSystem, IPv4: []string{"192.168.1.1"}}
+	sysShareResults := []*ServerResult{
+		{
+			Resolver: sysDNS,
+			Hijack:   HijackResult{Status: HijackUnknown, UDPEgress: "172.68.10.5"},
+		},
+		{
+			Resolver: cfStd,
+			Hijack:   HijackResult{Status: HijackClean, UDPEgress: "172.68.10.6", DoHEgress: "172.69.20.5"},
+		},
+	}
+	crossProviderCheck(sysShareResults)
+	if sysShareResults[1].Hijack.Status != HijackClean {
+		t.Fatalf("system DNS forwarding to provider should not trigger hijack on provider: %+v", sysShareResults[1].Hijack)
+	}
+
+	// 3. Two distinct public providers sharing UDP egress while DoH differs MUST trigger HijackDetected.
+	google := Resolver{ID: "google", Name: "Google Public DNS", Category: CategoryStandard, Source: SourceBuiltin, IPv4: []string{"8.8.8.8"}}
+	hijackedResults := []*ServerResult{
+		{
+			Resolver: cfStd,
+			Hijack:   HijackResult{Status: HijackClean, UDPEgress: "198.51.100.10", DoHEgress: "172.69.20.5"},
+		},
+		{
+			Resolver: google,
+			Hijack:   HijackResult{Status: HijackClean, UDPEgress: "198.51.100.11", DoHEgress: "74.125.10.5"},
+		},
+	}
+	crossProviderCheck(hijackedResults)
+	if hijackedResults[0].Hijack.Status != HijackDetected || hijackedResults[1].Hijack.Status != HijackDetected {
+		t.Fatalf("distinct providers sharing UDP egress should trigger HijackDetected: %+v / %+v", hijackedResults[0].Hijack, hijackedResults[1].Hijack)
+	}
+}
+
+func TestExportMarkdownNonActiveRows(t *testing.T) {
+	rep := &Report{
+		Version: "1.5.1",
+		Options: DefaultOptions(),
+		Results: []*ServerResult{
+			{
+				Resolver: Resolver{ID: "failed-r", Name: "Dead DNS", Category: CategoryCustom, IPv4: []string{"203.0.113.9"}},
+				Rank:     1,
+				Status:   "failed",
+				Overall:  Stats{Sent: 10, Received: 0, Loss: 100},
+				DNSSEC:   "unknown",
+			},
+			{
+				Resolver: Resolver{ID: "skipped-r", Name: "DoT Only", Category: CategoryCustom, DoT: "dot.example.net"},
+				Rank:     2,
+				Status:   "skipped",
+				DNSSEC:   "unknown",
+			},
+		},
+	}
+	md, err := Export(rep, "md")
+	if err != nil {
+		t.Fatalf("Export md failed: %v", err)
+	}
+	if !strings.Contains(md, "| **failed** | — | — | — | — | — | — | 100.00% |") {
+		t.Fatalf("expected failed row to show em-dashes and 100.00%% loss, got:\n%s", md)
+	}
+	if !strings.Contains(md, "| `dot.example.net` | **skipped** | — | — | — | — | — | — | — |") {
+		t.Fatalf("expected skipped row to show DoT address and em-dashes, got:\n%s", md)
 	}
 }

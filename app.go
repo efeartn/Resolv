@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	AppVersion = "1.5.0"
+	AppVersion = "1.5.1"
 	AppRepo    = "efeartn/Resolv"
 	AppRepoURL = "https://github.com/efeartn/Resolv"
 	AppLicense = "GNU General Public License v3.0 or later (GPL-3.0-or-later)"
@@ -69,6 +69,7 @@ type ActionResult struct {
 	Manual      sysnet.ManualGuide `json:"manual,omitempty"`
 	Network     *sysnet.Info       `json:"network,omitempty"`
 	Backup      *config.DNSBackup  `json:"backup,omitempty"`
+	Resolvers   []dns.Resolver     `json:"resolvers,omitempty"`
 }
 
 // QuickTestResponse returns fresh single-resolver metrics and updated report ranking.
@@ -131,6 +132,12 @@ func (a *App) GetBootstrap() (*Bootstrap, error) {
 // while preserving the user's selected adapter if it is still active.
 func (a *App) RefreshNetwork() (*Bootstrap, error) {
 	info, err := sysnet.Detect(a.baseCtx())
+	if info == nil && err != nil {
+		return nil, err
+	}
+	if err != nil && !errors.Is(err, sysnet.ErrNoInterface) {
+		info.Warnings = append(info.Warnings, err.Error())
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	oldID, newID := "", ""
@@ -147,7 +154,7 @@ func (a *App) RefreshNetwork() (*Bootstrap, error) {
 		a.lastReport = nil
 	}
 	a.netInfo = info
-	return a.bootstrapLocked(), err
+	return a.bootstrapLocked(), nil
 }
 
 // SelectInterface switches the target network interface by its OS identifier.
@@ -362,6 +369,9 @@ func (a *App) applyAddresses(iface *sysnet.Adapter, label string, addrs []string
 
 	_ = config.SaveDNSBackup(backup)
 	info := a.refreshAfterChange()
+	a.mu.Lock()
+	resolvers := a.resolversLocked()
+	a.mu.Unlock()
 	return &ActionResult{
 		Success:   true,
 		Message:   fmt.Sprintf("Applied %s (%s) to %s and flushed DNS cache.", label, strings.Join(addrs, ", "), iface.Name),
@@ -369,6 +379,7 @@ func (a *App) applyAddresses(iface *sysnet.Adapter, label string, addrs []string
 		Manual:    manual,
 		Network:   info,
 		Backup:    &backup,
+		Resolvers: resolvers,
 	}, nil
 }
 
@@ -405,11 +416,15 @@ func (a *App) ResetDNS() (*ActionResult, error) {
 
 	_ = config.SaveDNSBackup(backup)
 	info := a.refreshAfterChange()
+	a.mu.Lock()
+	resolvers := a.resolversLocked()
+	a.mu.Unlock()
 	return &ActionResult{
-		Success: true,
-		Message: fmt.Sprintf("Reset %s to automatic (DHCP) DNS and flushed resolver cache.", iface.Name),
-		Network: info,
-		Backup:  &backup,
+		Success:   true,
+		Message:   fmt.Sprintf("Reset %s to automatic (DHCP) DNS and flushed resolver cache.", iface.Name),
+		Network:   info,
+		Backup:    &backup,
+		Resolvers: resolvers,
 	}, nil
 }
 
@@ -475,12 +490,16 @@ func (a *App) RestorePreviousDNS() (*ActionResult, error) {
 
 	_ = config.DeleteDNSBackup(iface.ID)
 	info := a.refreshAfterChange()
+	a.mu.Lock()
+	resolvers := a.resolversLocked()
+	a.mu.Unlock()
 	return &ActionResult{
 		Success:   true,
 		Message:   actionMsg,
 		Addresses: backup.Addresses,
 		Network:   info,
 		Backup:    nil,
+		Resolvers: resolvers,
 	}, nil
 }
 

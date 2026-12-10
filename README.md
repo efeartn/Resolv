@@ -87,7 +87,7 @@ Standalone binaries are automatically compiled and published by GitHub Actions o
 
 </details>
 
-> **What's New in [`v1.5.0`](https://github.com/efeartn/Resolv/releases/tag/v1.5.0):** Fixed the static CSS `.hidden` cascade bug (restoring Simple View sparklines, desktop button labels, and footer shortcuts), added the built-in **DNS Lookup Lab** (`A`/`AAAA`/`CNAME`/`MX`/`TXT`/`NS` over UDP/DoH/DoT/TCP + AdBlock detection), **One-Click Undo / Restore Previous DNS**, **Side-by-Side Resolver Compare**, **Pro-only Custom Cached Domains & Presets** (`Gaming`, `Streaming`, `Developer`), **Pro sort direction toggle**, Windows VM adapter fallback, single-process macOS `sw_vers` parsing, atomic JSON backup cleanup, and fast warm-up abort on dead resolvers. See [CHANGELOG.md](./CHANGELOG.md).
+> **What's New in [`v1.5.1`](https://github.com/efeartn/Resolv/releases/tag/v1.5.1):** UI & reliability polish — scroll-safe modals at compact window sizes, strict Base vs. Pro Settings separation, click-to-copy active System DNS, active-DNS Apply button cues, one-click empty-filter reset, Compare Dock scroll clearance & accurate tie highlighting, Lookup Lab long-TXT wrapping & state guards, offline `RefreshNetwork` support, elimination of same-provider/router hijack false positives in `crossProviderCheck`, and clean em-dash formatting in Markdown exports. See [CHANGELOG.md](./CHANGELOG.md).
 
 ---
 

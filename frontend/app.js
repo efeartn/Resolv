@@ -13,13 +13,14 @@
 
   // Application UI State
   const state = {
-    version: '1.5.0',
+    version: '1.5.1',
     mode: 'simple',            // 'simple' | 'pro'
     categoryFilter: 'all',     // 'all' | 'Privacy' | 'Ad-blocking' | 'Standard' | 'Family' | 'Custom'
     searchQuery: '',           // free-text filter
     sortBy: 'rank',            // 'rank' | 'avg' | 'doh' | 'p95' | 'cached' | 'uncached' | 'jitter'
     sortDir: 'asc',            // 'asc' | 'desc'
     running: false,
+    refreshing: false,
     mutating: false,
     lookupRunning: false,
     retestingIds: new Set(),   // Resolver IDs currently running quick re-test
@@ -405,8 +406,12 @@
     const net = state.network;
     if (!net) return;
 
-    $('osNameValue').textContent = net.osName || net.os || 'Unknown OS';
-    $('hostnameValue').textContent = `${net.hostname || 'localhost'} · ${net.arch || ''}`;
+    const osNameText = net.osName || net.os || 'Unknown OS';
+    const hostText = `${net.hostname || 'localhost'} · ${net.arch || ''}`;
+    $('osNameValue').textContent = osNameText;
+    $('osNameValue').title = osNameText;
+    $('hostnameValue').textContent = hostText;
+    $('hostnameValue').title = hostText;
     $('netBackendBadge').textContent = `${net.backend || net.os}${net.display ? ' · ' + net.display : ''}`;
 
     const isMac = net.os === 'darwin';
@@ -449,10 +454,13 @@
     if (active) {
       const ip4 = (active.ipv4 && active.ipv4[0]) || 'no IPv4';
       const gw = active.gateway || net.gateway || 'no gateway';
-      $('interfaceMetaValue').textContent = `${ip4} · GW ${gw}`;
+      const metaText = `${ip4} · GW ${gw}`;
+      $('interfaceMetaValue').textContent = metaText;
+      $('interfaceMetaValue').title = metaText;
       $('dnsModeBadge').textContent = active.dnsManual ? 'Static' : 'DHCP / Auto';
     } else {
       $('interfaceMetaValue').textContent = '—';
+      $('interfaceMetaValue').title = '';
       $('dnsModeBadge').textContent = '—';
     }
 
@@ -460,6 +468,9 @@
       ? net.systemDns.join(', ')
       : (active && active.dns && active.dns.length > 0 ? active.dns.join(', ') : 'None detected');
     $('currentDnsValue').textContent = sysDns;
+    $('currentDnsValue').title = sysDns && sysDns !== 'None detected'
+      ? `Click to copy: ${sysDns}`
+      : 'No active system DNS detected';
     renderBackupControl();
     renderVerifyBadge();
   }
@@ -514,18 +525,26 @@
       const dnssecCount = validResults.filter((r) => r.dnssec === 'validating').length;
       const adBlockCount = validResults.filter((r) => r.filtering && r.filtering.blocksAds).length;
 
-      $('kpiFastestVal').textContent = `${byAvg.resolver.name} · ${byAvg.overall.avgMs.toFixed(1)} ms`;
+      const fastestVal = `${byAvg.resolver.name} · ${byAvg.overall.avgMs.toFixed(1)} ms`;
+      $('kpiFastestVal').textContent = fastestVal;
+      $('kpiFastestVal').title = fastestVal;
       $('kpiFastestSub').textContent = `P95 ${(byAvg.overall.p95Ms || byAvg.overall.maxMs).toFixed(1)} ms · Jitter ${byAvg.overall.jitterMs.toFixed(1)} ms`;
 
       if (byCached) {
-        $('kpiCachedVal').textContent = `${byCached.resolver.name} · ${byCached.cached.avgMs.toFixed(1)} ms`;
+        const cachedVal = `${byCached.resolver.name} · ${byCached.cached.avgMs.toFixed(1)} ms`;
+        $('kpiCachedVal').textContent = cachedVal;
+        $('kpiCachedVal').title = cachedVal;
         $('kpiCachedSub').textContent = `Min ${byCached.cached.minMs.toFixed(1)} ms edge hit`;
       }
       if (byUncached) {
-        $('kpiUncachedVal').textContent = `${byUncached.resolver.name} · ${byUncached.uncached.avgMs.toFixed(1)} ms`;
+        const uncachedVal = `${byUncached.resolver.name} · ${byUncached.uncached.avgMs.toFixed(1)} ms`;
+        $('kpiUncachedVal').textContent = uncachedVal;
+        $('kpiUncachedVal').title = uncachedVal;
         $('kpiUncachedSub').textContent = `True recursive authority lookup`;
       }
-      $('kpiSecurityVal').textContent = `${dnssecCount}/${validResults.length} DNSSEC · ${adBlockCount} AdBlock`;
+      const secVal = `${dnssecCount}/${validResults.length} DNSSEC · ${adBlockCount} AdBlock`;
+      $('kpiSecurityVal').textContent = secVal;
+      $('kpiSecurityVal').title = secVal;
       $('kpiSecuritySub').textContent = report.network && report.network.intercepted
         ? 'Port 53 Intercepted'
         : 'Port 53 Unmodified';
@@ -734,7 +753,11 @@
   function renderSimpleList(items, maxCeiling, sysAvg, activeIPSet) {
     const container = $('simpleListContainer');
     if (items.length === 0) {
-      container.innerHTML = `<div class="panel p-8 text-center text-xs text-secondary">No resolvers match the selected filter or search query.</div>`;
+      const hasFilters = state.categoryFilter !== 'all' || (state.searchQuery || '').trim() !== '';
+      container.innerHTML = `<div class="panel p-8 text-center text-xs text-secondary flex flex-col items-center gap-3">
+        <span>No resolvers match the selected filter or search query.</span>
+        ${hasFilters ? '<button type="button" data-reset-filters="1" class="btn-secondary">Reset Filters</button>' : ''}
+      </div>`;
       return;
     }
 
@@ -801,7 +824,7 @@
               title="Run quick single-resolver speed test (&lt;1s)" class="btn-retest font-mono">${isRetesting ? 'Testing…' : 'Retest'}</button>
 
             ${canApply
-              ? `<button type="button" data-apply-resolver="${escapeHTML(r.id)}" class="btn-apply">Apply</button>`
+              ? `<button type="button" data-apply-resolver="${escapeHTML(r.id)}" class="btn-apply ${isActiveDNS ? 'is-active-btn' : ''}" title="${isActiveDNS ? 'Already active on this adapter — click to re-apply' : `Apply ${escapeHTML(r.name)} DNS`}">Apply</button>`
               : `<button type="button" data-copy-resolver="${escapeHTML(r.id)}" class="btn-chip font-mono">Endpoints</button>`
             }
 
@@ -810,7 +833,7 @@
               : ''
             }
 
-            <button type="button" data-toggle-row="${escapeHTML(r.id)}" title="Inspect protocol telemetry &amp; endpoints"
+            <button type="button" data-toggle-row="${escapeHTML(r.id)}" aria-expanded="${expanded ? 'true' : 'false'}" title="Inspect protocol telemetry &amp; endpoints"
               class="btn-expand ${expanded ? 'is-open' : ''}">
               ${SVG_CHEVRON}
             </button>
@@ -960,8 +983,9 @@
     const sortTh = (label, colKey, alignRight = true, extraClass = '') => {
       const sorted = state.sortBy === colKey;
       const alignCls = alignRight ? 'text-right' : '';
+      const ariaSort = sorted ? (state.sortDir === 'desc' ? 'descending' : 'ascending') : 'none';
       const dirHint = sorted ? (state.sortDir === 'desc' ? ' (descending — click to reverse)' : ' (ascending — click to reverse)') : '';
-      return `<th class="py-3 px-2.5 ${alignCls} th-sortable ${extraClass} ${sorted ? 'is-sorted' : ''}" data-sort-col="${colKey}" title="Sort by ${escapeHTML(label)}${dirHint}"><span class="inline-flex items-center gap-1">${label}${sorted ? `<span class="${state.sortDir === 'desc' ? 'sort-icon-desc inline-flex' : 'inline-flex'}">${SVG_SORT}</span>` : ''}</span></th>`;
+      return `<th class="py-3 px-2.5 ${alignCls} th-sortable ${extraClass} ${sorted ? 'is-sorted' : ''}" data-sort-col="${colKey}" aria-sort="${ariaSort}" title="Sort by ${escapeHTML(label)}${dirHint}"><span class="inline-flex items-center gap-1">${label}${sorted ? `<span class="${state.sortDir === 'desc' ? 'sort-icon-desc inline-flex' : 'inline-flex'}">${SVG_SORT}</span>` : ''}</span></th>`;
     };
     if (headRow) {
       headRow.innerHTML = `
@@ -986,7 +1010,13 @@
 
     const colSpan = 13 + activeProtos.length;
     if (items.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="${colSpan}" class="py-8 text-center text-secondary">No resolvers match the selected filter or search query.</td></tr>`;
+      const hasFilters = state.categoryFilter !== 'all' || (state.searchQuery || '').trim() !== '';
+      tbody.innerHTML = `<tr><td colspan="${colSpan}" class="py-8 text-center text-secondary">
+        <div class="flex flex-col items-center gap-3">
+          <span>No resolvers match the selected filter or search query.</span>
+          ${hasFilters ? '<button type="button" data-reset-filters="1" class="btn-secondary">Reset Filters</button>' : ''}
+        </div>
+      </td></tr>`;
       return;
     }
 
@@ -1027,7 +1057,7 @@
           ${isSkipped ? '<span class="badge-pill badge-neutral">Skipped</span>' : isPending ? `<span class="text-muted">${state.running ? '…' : '—'}</span>` : isFailed ? '<span class="badge-pill badge-rose">Failed</span>' : `<div class="inline-flex items-center justify-end gap-1">${deltaBadge}<span class="badge-latency ${latencyBadgeClass(o.avgMs)} font-semibold">${o.avgMs.toFixed(2)}</span></div>`}
         </td>
         <td class="py-3 px-2.5 text-right font-mono text-primary">
-          ${!isPending && !isFailed && !isSkipped ? `${(o.p95Ms || o.maxMs).toFixed(1)}` : '—'}
+          ${!isPending && !isFailed && !isSkipped && o ? `${(o.p95Ms || o.maxMs).toFixed(1)}` : '—'}
         </td>
         <td class="py-3 px-3">
           <div class="flex items-center gap-2 min-w-[210px]">
@@ -1037,8 +1067,8 @@
         </td>
         <td class="py-3 px-2.5 text-right font-mono text-emerald">${!isPending && !isSkipped && item.cached && item.cached.received > 0 ? item.cached.avgMs.toFixed(2) : '—'}</td>
         <td class="py-3 px-2.5 text-right font-mono text-cyan">${!isPending && !isSkipped && item.uncached && item.uncached.received > 0 ? item.uncached.avgMs.toFixed(2) : '—'}</td>
-        <td class="py-3 px-2.5 text-right font-mono text-primary">${!isPending && !isFailed && !isSkipped ? `${o.jitterMs.toFixed(2)} ms` : '—'}</td>
-        <td class="py-3 px-2.5 text-right font-mono ${o && o.lossPct > 0 ? 'text-amber' : 'text-secondary'}">${!isPending && !isSkipped ? `${o.lossPct.toFixed(0)}%` : '—'}</td>
+        <td class="py-3 px-2.5 text-right font-mono text-primary">${!isPending && !isFailed && !isSkipped && o ? `${o.jitterMs.toFixed(2)} ms` : '—'}</td>
+        <td class="py-3 px-2.5 text-right font-mono ${o && o.lossPct > 0 ? 'text-amber' : 'text-secondary'}">${!isPending && !isSkipped && o ? `${o.lossPct.toFixed(0)}%` : '—'}</td>
         ${activeProtos.map((p) => `<td class="py-3 px-2.5 text-right font-mono text-primary">${protoCell(item, p)}</td>`).join('')}
         <td class="py-3 px-2.5">${dnssecBadgeHTML(item.dnssec)}</td>
         <td class="py-3 px-2.5">${adBlockBadgeHTML(item.filtering)}</td>
@@ -1047,7 +1077,7 @@
           <div class="inline-flex items-center gap-1.5">
             ${compareToggleBtnHTML(r.id, true)}
             <button type="button" data-retest-resolver="${escapeHTML(r.id)}" ${isRetesting || state.running ? 'disabled' : ''} title="Quick single-resolver test (&lt;1s)" class="btn-retest btn-retest-sm font-mono">${isRetesting ? '…' : 'Retest'}</button>
-            ${canApply ? `<button type="button" data-apply-resolver="${escapeHTML(r.id)}" class="btn-apply btn-apply-sm">Apply</button>` : ''}
+            ${canApply ? `<button type="button" data-apply-resolver="${escapeHTML(r.id)}" class="btn-apply btn-apply-sm ${isActiveDNS ? 'is-active-btn' : ''}" title="${isActiveDNS ? 'Already active on this adapter — click to re-apply' : `Apply ${escapeHTML(r.name)} DNS`}">Apply</button>` : ''}
             <button type="button" data-copy-resolver="${escapeHTML(r.id)}" class="btn-chip font-mono" title="Copy DNS addresses &amp; DoH/DoT">Copy</button>
           </div>
         </td>
@@ -1138,6 +1168,9 @@
     if (!resolverId || state.running || state.retestingIds.has(resolverId)) return;
     state.retestingIds.add(resolverId);
     renderTablesOnly();
+    if ($('compareModal') && !$('compareModal').classList.contains('hidden')) {
+      renderCompareModal();
+    }
     try {
       const opts = collectOptions();
       const resp = await backend.QuickTestResolver(resolverId, opts);
@@ -1196,6 +1229,9 @@
     } finally {
       state.retestingIds.delete(resolverId);
       renderTablesOnly();
+      if ($('compareModal') && !$('compareModal').classList.contains('hidden')) {
+        renderCompareModal();
+      }
     }
   }
 
@@ -1236,6 +1272,31 @@
     }
   }
 
+  function syncResolversAndRecommendation(res, appliedResolverId = null) {
+    if (res && Array.isArray(res.resolvers)) {
+      state.resolvers = res.resolvers;
+    }
+    const rec = state.report && state.report.recommendation;
+    if (rec) {
+      if (rec._origHeadline === undefined) {
+        rec._origHeadline = rec.headline;
+      }
+      const recRes = state.resolvers.find((x) => x.id === rec.resolverId);
+      const activeIPSet = getActiveSystemIPSet();
+      const isRecActive = appliedResolverId
+        ? rec.resolverId === appliedResolverId
+        : Boolean(recRes && isActiveSystemResolver(recRes, activeIPSet));
+      rec.currentIsFastest = isRecActive;
+      rec.headline = isRecActive
+        ? `You're now using ${rec.name} — the fastest resolver on your network`
+        : rec._origHeadline;
+      renderBanners();
+    }
+    if ($('compareModal') && !$('compareModal').classList.contains('hidden')) {
+      renderCompareModal();
+    }
+  }
+
   // Apply Resolver or Show Copy Fallback Modal
   async function applyResolverById(resolverId, triggerBtn = null) {
     if (state.mutating) return;
@@ -1252,21 +1313,23 @@
       }
       if (res.network) {
         state.network = res.network;
-        renderNetwork();
-        renderTablesOnly();
       }
       if (res.success) {
+        syncResolversAndRecommendation(res, resolverId);
+        renderNetwork();
+        renderTablesOnly();
         showToast(res.message, 'success');
-        if (state.report && state.report.recommendation && state.report.recommendation.resolverId === resolverId) {
-          state.report.recommendation.currentIsFastest = true;
-          state.report.recommendation.headline = `You're now using ${state.report.recommendation.name} — the fastest resolver on your network`;
-          renderBanners();
-        }
         verifyCurrentDNS({ prefixMessage: res.message });
-      } else if (res.needsManual) {
-        openManualFallbackModal(res);
       } else {
-        showToast(res.message || 'Could not apply DNS settings.', 'error');
+        if (res.network) {
+          renderNetwork();
+          renderTablesOnly();
+        }
+        if (res.needsManual) {
+          openManualFallbackModal(res);
+        } else {
+          showToast(res.message || 'Could not apply DNS settings.', 'error');
+        }
       }
     } catch (err) {
       showToast(`Error applying DNS: ${err.message || err}`, 'error');
@@ -1303,13 +1366,17 @@
     });
   }
 
+  function shellQuote(s) {
+    return "'" + String(s ?? '').replace(/'/g, "'\"'\"'") + "'";
+  }
+
   function buildQuickCommand(addrs, ifaceName) {
     if (!addrs || addrs.length === 0) return '# Encrypted DoH/DoT endpoint only';
     const os = (state.network && state.network.os) || 'windows';
     const active = state.network && state.network.active;
     if (os === 'darwin') {
       const svc = (active && active.id) || ifaceName;
-      return `sudo networksetup -setdnsservers "${svc}" ${addrs.join(' ')} && sudo dscacheutil -flushcache && sudo killall -HUP mDNSResponder`;
+      return `sudo networksetup -setdnsservers ${shellQuote(svc)} ${addrs.join(' ')} && sudo dscacheutil -flushcache && sudo killall -HUP mDNSResponder`;
     }
     if (os === 'linux') {
       const v4 = addrs.filter((a) => !a.includes(':'));
@@ -1317,12 +1384,12 @@
       const conn = active && active.connection;
       const dev = (active && active.device) || ifaceName;
       if ((state.network && state.network.backend === 'resolvectl') || !conn) {
-        return `sudo resolvectl dns ${dev} ${addrs.join(' ')} && sudo resolvectl domain ${dev} '~.' && sudo resolvectl flush-caches`;
+        return `sudo resolvectl dns ${shellQuote(dev)} ${addrs.join(' ')} && sudo resolvectl domain ${shellQuote(dev)} '~.' && sudo resolvectl flush-caches`;
       }
-      const parts = [`nmcli connection modify "${conn}"`];
-      if (v4.length > 0) parts.push(`ipv4.dns "${v4.join(' ')}" ipv4.ignore-auto-dns yes`);
-      if (v6.length > 0) parts.push(`ipv6.dns "${v6.join(' ')}" ipv6.ignore-auto-dns yes`);
-      return `${parts.join(' ')} && nmcli connection up "${conn}" && resolvectl flush-caches`;
+      const parts = [`nmcli connection modify id ${shellQuote(conn)}`];
+      if (v4.length > 0) parts.push(`ipv4.dns ${shellQuote(v4.join(' '))} ipv4.ignore-auto-dns yes`);
+      if (v6.length > 0) parts.push(`ipv6.dns ${shellQuote(v6.join(' '))} ipv6.ignore-auto-dns yes`);
+      return `${parts.join(' ')} && nmcli connection up id ${shellQuote(conn)} && resolvectl flush-caches`;
     }
     const idx = (active && active.id) || '1';
     return `Set-DnsClientServerAddress -InterfaceIndex ${idx} -ServerAddresses @(${addrs.map((a) => `'${a}'`).join(',')}); ipconfig /flushdns`;
@@ -1365,16 +1432,29 @@
     const protoLabel = (protos.length > 0 ? protos : ['UDP', 'DOH']).join(' + ');
     const q = Number(($('optQueries') && $('optQueries').value) || 10);
     const probes = !$('optIntegrity') || $('optIntegrity').checked ? 'DNSSEC · AdBlock · Hijack' : 'Latency Only';
-    el.textContent = `${protoLabel} · ${q}q/domain · ${probes}`;
+    let domainTag = '';
+    if (state.mode === 'pro') {
+      const curDomains = (state.settings && state.settings.options && state.settings.options.cachedDomains)
+        || (state.defaultOptions && state.defaultOptions.cachedDomains)
+        || DOMAIN_PRESETS.default;
+      const key = detectDomainPresetKey(curDomains);
+      const labels = { gaming: 'Gaming', streaming: 'Streaming', developer: 'Developer', custom: 'Custom Domains' };
+      if (labels[key]) domainTag = ` · ${labels[key]}`;
+    }
+    el.textContent = `${protoLabel} · ${q}q/domain${domainTag} · ${probes}`;
   }
 
   function setMode(mode, persist = true, skipRender = false) {
     state.mode = mode === 'pro' ? 'pro' : 'simple';
-    $('modeSimpleBtn').classList.toggle('active', state.mode === 'simple');
-    $('modeProBtn').classList.toggle('active', state.mode === 'pro');
-    $('simpleViewSection').classList.toggle('hidden', state.mode !== 'simple');
-    $('proViewSection').classList.toggle('hidden', state.mode !== 'pro');
-    $('proConfigBar').classList.toggle('hidden', state.mode !== 'pro');
+    const isPro = state.mode === 'pro';
+    $('modeSimpleBtn').classList.toggle('active', !isPro);
+    $('modeProBtn').classList.toggle('active', isPro);
+    $('modeSimpleBtn').setAttribute('aria-selected', String(!isPro));
+    $('modeProBtn').setAttribute('aria-selected', String(isPro));
+    $('simpleViewSection').classList.toggle('hidden', isPro);
+    $('proViewSection').classList.toggle('hidden', !isPro);
+    $('proConfigBar').classList.toggle('hidden', !isPro);
+    updateHeroSubStatus();
     if (!skipRender) renderTablesOnly();
     if (persist) persistUiPreferences();
   }
@@ -1484,7 +1564,7 @@
 
   function renderUpdateModal(errorMsg = '') {
     const info = state.updateInfo;
-    $('updateCurrentVer').textContent = `v${state.version || '1.5.0'}`;
+    $('updateCurrentVer').textContent = `v${state.version || '1.5.1'}`;
     $('updateLatestVer').textContent = info && info.version ? `v${info.version}` : '—';
 
     const badge = $('updateModalBadge');
@@ -1711,17 +1791,25 @@
   }
 
   async function saveSettingsForm() {
-    const protos = Array.from(document.querySelectorAll('[data-set-proto]:checked')).map((cb) => cb.dataset.setProto);
-    if (protos.length === 0) {
-      showToast('Select at least one default DNS protocol.', 'error');
-      return;
-    }
-    const existingDomains = (state.settings && state.settings.options && Array.isArray(state.settings.options.cachedDomains) && state.settings.options.cachedDomains.length > 0)
-      ? state.settings.options.cachedDomains
-      : ((state.defaultOptions && state.defaultOptions.cachedDomains) || DOMAIN_PRESETS.default);
+    const existingOpts = (state.settings && state.settings.options) || state.defaultOptions || {};
+    const existingProtos = Array.isArray(existingOpts.protocols) && existingOpts.protocols.length > 0
+      ? existingOpts.protocols
+      : ['udp', 'doh'];
+    const existingDomains = Array.isArray(existingOpts.cachedDomains) && existingOpts.cachedDomains.length > 0
+      ? existingOpts.cachedDomains
+      : DOMAIN_PRESETS.default;
+    let nextProtos = existingProtos;
+    let nextTimeout = Number(existingOpts.timeoutMs) || 2000;
     let nextDomains = existingDomains;
-    let nextUncached = ((state.defaultOptions && state.defaultOptions.uncachedBase) || 'example.com').trim();
+    let nextUncached = (existingOpts.uncachedBase || 'example.com').trim();
     if (state.mode === 'pro') {
+      const protos = Array.from(document.querySelectorAll('[data-set-proto]:checked')).map((cb) => cb.dataset.setProto);
+      if (protos.length === 0) {
+        showToast('Select at least one default DNS protocol.', 'error');
+        return;
+      }
+      nextProtos = protos;
+      nextTimeout = Number($('setDefaultTimeout').value) || 2000;
       const parsed = $('setCachedDomains') ? parseDomainListText($('setCachedDomains').value) : [];
       nextDomains = parsed.length > 0 ? parsed : DOMAIN_PRESETS.default;
       nextUncached = ($('setUncachedBase').value || 'example.com').trim();
@@ -1735,8 +1823,8 @@
       options: {
         ...(state.defaultOptions || {}),
         queries: Number($('setDefaultQueries').value) || 10,
-        timeoutMs: Number($('setDefaultTimeout').value) || 2000,
-        protocols: protos,
+        timeoutMs: nextTimeout,
+        protocols: nextProtos,
         cachedDomains: nextDomains,
         uncachedBase: nextUncached,
         checkIntegrity: Boolean($('setCheckIntegrity').checked)
@@ -1796,6 +1884,16 @@
 
     countEl.textContent = String(state.compareIds.length);
     dock.classList.toggle('hidden', state.compareIds.length === 0);
+    document.body.classList.toggle('has-compare-dock', state.compareIds.length > 0);
+    const openBtn = $('openCompareModalBtn');
+    if (openBtn) {
+      const needMore = state.compareIds.length < 2;
+      openBtn.disabled = needMore;
+      openBtn.textContent = needMore ? 'Select 1 more' : 'Compare Now';
+      openBtn.title = needMore
+        ? 'Select at least 2 resolvers to compare side-by-side'
+        : 'Open side-by-side comparison matrix';
+    }
     if (state.compareIds.length === 0) {
       chips.innerHTML = '';
       return;
@@ -1836,24 +1934,16 @@
       container.innerHTML = `<div class="subtile p-8 text-center text-secondary">Select 2–3 resolvers using “Compare” to view metrics side-by-side.</div>`;
       return;
     }
-    const bestMinIndex = (vals) => {
-      let bestVal = Infinity;
-      let bestIdx = -1;
-      vals.forEach((v, i) => {
-        if (typeof v === 'number' && !Number.isNaN(v) && v >= 0 && v < bestVal) {
-          bestVal = v;
-          bestIdx = i;
-        }
-      });
-      return bestIdx;
-    };
     const metricRow = (label, extractor, fmtFn, zeroValid = false) => {
       const nums = items.map((it) => extractor(it));
-      const validNums = nums.map((v) => (typeof v === 'number' && (zeroValid ? v >= 0 : v > 0) ? v : null));
-      const bestIdx = bestMinIndex(validNums);
+      const validNums = nums.map((v) => (typeof v === 'number' && !Number.isNaN(v) && (zeroValid ? v >= 0 : v > 0) ? v : null));
+      const present = validNums.filter((x) => x !== null);
+      const bestVal = present.length > 1 ? Math.min(...present) : Infinity;
+      const maxVal = present.length > 1 ? Math.max(...present) : -Infinity;
+      const hasDiff = present.length > 1 && maxVal > bestVal;
       const cells = items.map((it, i) => {
         const v = validNums[i];
-        const cls = (i === bestIdx && validNums.filter((x) => x !== null).length > 1) ? 'compare-best' : 'text-primary';
+        const cls = (hasDiff && v === bestVal) ? 'compare-best' : 'text-primary';
         return `<td class="font-mono text-right ${cls}">${v === null ? '<span class="text-muted">—</span>' : fmtFn(v, it)}</td>`;
       }).join('');
       return `<tr><td class="compare-metric-label font-mono uppercase">${escapeHTML(label)}</td>${cells}</tr>`;
@@ -1910,12 +2000,15 @@
           </tr>
           <tr>
             <td class="compare-metric-label font-mono uppercase">Action</td>
-            ${items.map((it) => `<td class="text-right">
+            ${items.map((it) => {
+              const isRetesting = state.retestingIds.has(it.resolver.id);
+              return `<td class="text-right">
               <div class="inline-flex items-center gap-1.5">
-                <button type="button" data-retest-resolver="${escapeHTML(it.resolver.id)}" ${state.running ? 'disabled' : ''} class="btn-retest btn-retest-sm font-mono">Retest</button>
+                <button type="button" data-retest-resolver="${escapeHTML(it.resolver.id)}" ${isRetesting || state.running ? 'disabled' : ''} class="btn-retest btn-retest-sm font-mono">${isRetesting ? 'Testing…' : 'Retest'}</button>
                 ${isResolverApplicable(it.resolver) ? `<button type="button" data-apply-resolver="${escapeHTML(it.resolver.id)}" class="btn-apply btn-apply-sm">Apply</button>` : ''}
               </div>
-            </td>`).join('')}
+            </td>`;
+            }).join('')}
           </tr>
         </tbody>
       </table>
@@ -1923,8 +2016,8 @@
   }
 
   function openCompareModal() {
-    if (state.compareIds.length === 0) {
-      showToast('Select at least one resolver with “Compare” first.', 'info');
+    if (state.compareIds.length < 2) {
+      showToast('Select 2–3 resolvers with “Compare” to compare side-by-side.', 'info');
       return;
     }
     renderCompareModal();
@@ -2002,7 +2095,7 @@
             <div class="flex flex-wrap items-center gap-1.5">
               ${r.dnssec ? `<span class="badge-pill badge-emerald font-mono" title="DNSSEC Authenticated Data (AD) bit set">${SVG_CHECK}<span>AD</span></span>` : ''}
               ${statusBadge}
-              ${r.latencyMs > 0 ? `<span class="badge-latency ${latencyBadgeClass(r.latencyMs)} font-mono">${r.latencyMs.toFixed(1)} ms</span>` : ''}
+              ${r.status !== 'error' && r.status !== 'skipped' && r.latencyMs > 0 ? `<span class="badge-latency ${latencyBadgeClass(r.latencyMs)} font-mono">${r.latencyMs.toFixed(1)} ms</span>` : ''}
             </div>
           </div>
           <div class="flex flex-wrap items-center gap-1.5">${answers}</div>
@@ -2022,11 +2115,13 @@
     const protocol = ($('lookupProtoSelect') && $('lookupProtoSelect').value) || 'udp';
     const scope = ($('lookupScopeSelect') && $('lookupScopeSelect').value) || 'key';
     const btn = $('runLookupBtn');
+    const resultsBox = $('lookupResultsContainer');
     state.lookupRunning = true;
     if (btn) {
       btn.disabled = true;
       btn.textContent = 'Querying…';
     }
+    if (resultsBox) resultsBox.classList.add('opacity-60');
     $('lookupStatusMeta').textContent = `Querying ${domain} (${recordType} over ${protocol.toUpperCase()})…`;
     try {
       const resp = await backend.LookupDomain({
@@ -2039,9 +2134,12 @@
       renderLookupResults(resp);
     } catch (err) {
       $('lookupStatusMeta').textContent = `Lookup failed: ${err.message || err}`;
-      $('lookupResultsContainer').innerHTML = `<div class="banner-danger p-3 text-rose-soft font-mono">${escapeHTML(err.message || String(err))}</div>`;
+      if (resultsBox) {
+        resultsBox.innerHTML = `<div class="banner-danger p-3 text-rose-soft font-mono">${escapeHTML(err.message || String(err))}</div>`;
+      }
     } finally {
       state.lookupRunning = false;
+      if (resultsBox) resultsBox.classList.remove('opacity-60');
       if (btn) {
         btn.disabled = false;
         btn.textContent = 'Run Query';
@@ -2107,12 +2205,41 @@
     }
 
     const doRefreshNet = async () => {
-      const b = await backend.RefreshNetwork();
-      applyBootstrap(b);
-      showToast('Network interface state refreshed.', 'info');
+      if (state.refreshing) return;
+      state.refreshing = true;
+      const refreshBtn = $('refreshNetBtn');
+      const retryBtn = $('offlineRetryBtn');
+      const spinIcon = refreshBtn ? refreshBtn.querySelector('svg') : null;
+      if (refreshBtn) refreshBtn.disabled = true;
+      if (retryBtn) retryBtn.disabled = true;
+      if (spinIcon) spinIcon.classList.add('is-spinning');
+      try {
+        const b = await backend.RefreshNetwork();
+        applyBootstrap(b);
+        if (b && b.network && b.network.online === false) {
+          showToast('Network appears offline — no active adapter detected.', 'info');
+        } else {
+          showToast('Network interface state refreshed.', 'info');
+        }
+      } catch (err) {
+        showToast(`Failed to refresh network: ${err.message || err}`, 'error');
+      } finally {
+        state.refreshing = false;
+        if (refreshBtn) refreshBtn.disabled = false;
+        if (retryBtn) retryBtn.disabled = false;
+        if (spinIcon) spinIcon.classList.remove('is-spinning');
+      }
     };
     $('refreshNetBtn').addEventListener('click', doRefreshNet);
     $('offlineRetryBtn').addEventListener('click', doRefreshNet);
+
+    if ($('currentDnsValue')) {
+      $('currentDnsValue').addEventListener('click', async () => {
+        const txt = ($('currentDnsValue').textContent || '').trim();
+        if (!txt || txt === '—' || txt === 'None detected') return;
+        await copyText(txt, `Copied active system DNS: ${txt}`);
+      });
+    }
 
     // Keyboard shortcuts (handles macOS Option+1 / Option+2 via e.code as well)
     window.addEventListener('keydown', (e) => {
@@ -2181,12 +2308,19 @@
     $('cancelBenchmarkBtn').addEventListener('click', () => backend.CancelBenchmark());
 
     $('interfaceSelect').addEventListener('change', async (e) => {
-      if (!e.target.value) return;
-      state.report = null;
-      state.liveResults = null;
-      state.verifyResult = null;
-      const b = await backend.SelectInterface(e.target.value);
-      applyBootstrap(b);
+      const newId = e.target.value;
+      if (!newId) return;
+      const prevId = (state.network && state.network.active && state.network.active.id) || '';
+      try {
+        const b = await backend.SelectInterface(newId);
+        state.report = null;
+        state.liveResults = null;
+        state.verifyResult = null;
+        applyBootstrap(b);
+      } catch (err) {
+        if (prevId) e.target.value = prevId;
+        showToast(`Could not switch interface: ${err.message || err}`, 'error');
+      }
     });
 
     $('verifyDnsBtn').addEventListener('click', () => verifyCurrentDNS());
@@ -2205,19 +2339,22 @@
         }
         if (res.network) {
           state.network = res.network;
-          renderNetwork();
-          renderTablesOnly();
         }
         if (res.success) {
+          syncResolversAndRecommendation(res);
+          renderNetwork();
+          renderTablesOnly();
           showToast(res.message, 'success');
-          if (state.report && state.report.recommendation && state.report.recommendation.currentIsFastest) {
-            state.report.recommendation.currentIsFastest = false;
-            renderBanners();
-          }
           verifyCurrentDNS({ prefixMessage: res.message });
         } else {
+          if (res.network) {
+            renderNetwork();
+            renderTablesOnly();
+          }
           showToast(res.message, 'error');
         }
+      } catch (err) {
+        showToast(`Error resetting DNS: ${err.message || err}`, 'error');
       } finally {
         state.mutating = false;
         btn.disabled = false;
@@ -2239,15 +2376,20 @@
           if (res.network) {
             state.network = res.network;
           }
-          renderNetwork();
-          renderTablesOnly();
           if (res.success) {
+            syncResolversAndRecommendation(res);
+            renderNetwork();
+            renderTablesOnly();
             showToast(res.message, 'success');
             verifyCurrentDNS({ prefixMessage: res.message });
-          } else if (res.needsManual) {
-            openManualFallbackModal(res);
           } else {
-            showToast(res.message || 'Could not restore previous DNS.', 'error');
+            renderNetwork();
+            renderTablesOnly();
+            if (res.needsManual) {
+              openManualFallbackModal(res);
+            } else {
+              showToast(res.message || 'Could not restore previous DNS.', 'error');
+            }
           }
         } catch (err) {
           showToast(`Error restoring DNS: ${err.message || err}`, 'error');
@@ -2269,6 +2411,8 @@
       try {
         const res = await backend.FlushCache();
         showToast(res.message, res.success ? 'success' : 'error');
+      } catch (err) {
+        showToast(`Error flushing cache: ${err.message || err}`, 'error');
       } finally {
         state.mutating = false;
         btn.disabled = false;
@@ -2371,6 +2515,16 @@
         openCopyModalForResolver(copyBtn.dataset.copyResolver);
         return;
       }
+      const resetFiltersBtn = e.target.closest('[data-reset-filters]');
+      if (resetFiltersBtn) {
+        clearTimeout(searchTimer);
+        state.searchQuery = '';
+        if ($('searchResolverInput')) $('searchResolverInput').value = '';
+        applyCategoryFilterUI('all');
+        persistUiPreferences();
+        renderTablesOnly();
+        return;
+      }
       const rmBtn = e.target.closest('[data-remove-custom]');
       if (rmBtn) {
         const rmId = rmBtn.dataset.removeCustom;
@@ -2379,6 +2533,13 @@
         if (state.compareIds.includes(rmId)) {
           state.compareIds = state.compareIds.filter((x) => x !== rmId);
           renderCompareDock();
+        }
+        if ($('compareModal') && !$('compareModal').classList.contains('hidden')) {
+          if (state.compareIds.length < 2) {
+            $('compareModal').classList.add('hidden');
+          } else {
+            renderCompareModal();
+          }
         }
         if (state.report && Array.isArray(state.report.results)) {
           state.report.results = state.report.results.filter((item) => item.resolver.id !== rmId);
@@ -2440,6 +2601,10 @@
       $('optDomainPreset').addEventListener('change', (e) => {
         const key = e.target.value;
         if (key === 'custom') {
+          const curDomains = (state.settings && state.settings.options && state.settings.options.cachedDomains)
+            || (state.defaultOptions && state.defaultOptions.cachedDomains)
+            || DOMAIN_PRESETS.default;
+          e.target.value = detectDomainPresetKey(curDomains);
           openSettingsModal();
           return;
         }
@@ -2448,6 +2613,7 @@
         if (!state.settings.options) state.settings.options = { ...state.defaultOptions };
         state.settings.options.cachedDomains = [...presetDomains];
         state.defaultOptions = { ...state.settings.options };
+        updateHeroSubStatus();
         persistUiPreferences();
         showToast(`Cached test domains set to ${key} preset (${presetDomains.join(', ')}).`, 'info');
       });
@@ -2492,6 +2658,7 @@
     }
     document.querySelectorAll('[data-lookup-sample]').forEach((btn) => {
       btn.addEventListener('click', () => {
+        if (state.lookupRunning) return;
         if ($('lookupDomainInput')) $('lookupDomainInput').value = btn.dataset.lookupSample || '';
         if ($('lookupTypeSelect') && btn.dataset.lookupType) $('lookupTypeSelect').value = btn.dataset.lookupType;
         runLookupQuery();
@@ -2607,7 +2774,7 @@
 
   function applyBootstrap(b) {
     if (!b) return;
-    state.version = b.version || '1.5.0';
+    state.version = b.version || '1.5.1';
     state.configDir = b.configDir || '';
     state.report = b.lastReport || null;
     state.lastBackup = b.lastBackup || null;
@@ -2753,11 +2920,20 @@
 
     let demoBackup = null;
     return {
-      getBootstrap: () => ({ version: '1.5.0', configDir: '~/.config/Resolv (Preview)', network: demoNet, lastBackup: demoBackup, resolvers, settings: demoSettings, defaultOptions: demoSettings.options }),
-      selectInterface: () => ({ version: '1.5.0', configDir: '~/.config/Resolv (Preview)', network: demoNet, lastBackup: demoBackup, resolvers, settings: demoSettings, defaultOptions: demoSettings.options }),
+      getBootstrap: () => ({ version: '1.5.1', configDir: '~/.config/Resolv (Preview)', network: demoNet, lastBackup: demoBackup, resolvers, settings: demoSettings, defaultOptions: demoSettings.options }),
+      selectInterface: () => ({ version: '1.5.1', configDir: '~/.config/Resolv (Preview)', network: demoNet, lastBackup: demoBackup, resolvers, settings: demoSettings, defaultOptions: demoSettings.options }),
       addCustomResolver(name, input) {
-        if (!input) throw new Error('Enter an IPv4/IPv6 address or DoH URL');
-        resolvers = [...resolvers, { id: 'custom-' + Date.now(), name: name || input, category: 'Custom', source: 'custom', ipv4: [input] }];
+        const tokens = String(input || '').split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean);
+        if (tokens.length === 0) throw new Error('Enter an IPv4/IPv6 address, a DoH URL (https://…) or a DoT host (tls://…)');
+        const custom = { id: 'custom-' + Date.now(), name: name || tokens[0], category: 'Custom', source: 'custom', ipv4: [], ipv6: [] };
+        tokens.forEach((t) => {
+          const low = t.toLowerCase();
+          if (low.startsWith('https://')) custom.doh = t;
+          else if (low.startsWith('tls://')) custom.dot = t.slice(6).replace(/:853$/, '').replace(/^\//, '');
+          else if (t.includes(':')) custom.ipv6.push(t);
+          else custom.ipv4.push(t);
+        });
+        resolvers = [...resolvers, custom];
         return resolvers;
       },
       removeCustomResolver(id) {
@@ -2789,11 +2965,11 @@
         return { result: res };
       },
       checkForUpdates: () => ({
-        currentVersion: '1.5.0',
-        version: '1.5.0',
-        tagName: 'v1.5.0',
-        title: 'Resolv v1.5.0',
-        body: '- DNS Lookup Lab & Side-by-Side Resolver Compare\n- One-Click Undo Previous DNS\n- Pro-only Custom Cached Domains & Sparkline CSS fix',
+        currentVersion: '1.5.1',
+        version: '1.5.1',
+        tagName: 'v1.5.1',
+        title: 'Resolv v1.5.1',
+        body: '- Scroll-safe modals, active DNS Apply cues, click-to-copy System DNS, and Pro settings separation\n- Fixed cross-provider hijack false positives, offline network refresh, and Markdown export dashes\n- Fixed Compare tie highlighting, Lookup Lab state & wrapping, and POSIX quoting',
         htmlUrl: 'https://github.com/efeartn/Resolv/releases',
         isAvailable: false,
         assetReady: true,
@@ -2815,22 +2991,29 @@
           onProgress({ phase: 'benchmark', done: i + 1, total, message: `Querying ${resolvers[i].name}`, partial });
           await new Promise((r) => setTimeout(r, 70));
         }
-        const results = resolvers.map(buildDemoResult).sort((a, b) => a.score - b.score).map((item, idx) => ({ ...item, rank: idx + 1 }));
-        demoHistory.unshift({
-          id: String(Date.now()),
-          timestamp: new Date().toISOString(),
-          adapterName: 'Wi-Fi',
-          systemDns: demoNet.systemDns,
-          durationMs: 1420,
-          winnerId: 'cloudflare',
-          winnerName: 'Cloudflare',
-          winnerAvgMs: 11.4,
-          improvementPct: 72.6,
-          intercepted: false,
-          topResults: results.slice(0, 5).map((r) => ({ name: r.resolver.name, category: r.resolver.category, avgMs: r.overall.avgMs, p95Ms: r.overall.p95Ms, jitterMs: r.overall.jitterMs, lossPct: r.overall.lossPct }))
-        });
+        const results = cancelled
+          ? [
+              ...built.sort((a, b) => a.score - b.score).map((item, idx) => ({ ...item, rank: idx + 1 })),
+              ...resolvers.slice(built.length).map((r, idx) => ({ resolver: r, rank: built.length + idx + 1, status: 'pending', overall: null, protocols: {} }))
+            ]
+          : resolvers.map(buildDemoResult).sort((a, b) => a.score - b.score).map((item, idx) => ({ ...item, rank: idx + 1 }));
+        if (!cancelled) {
+          demoHistory.unshift({
+            id: String(Date.now()),
+            timestamp: new Date().toISOString(),
+            adapterName: 'Wi-Fi',
+            systemDns: demoNet.systemDns,
+            durationMs: 1420,
+            winnerId: 'cloudflare',
+            winnerName: 'Cloudflare',
+            winnerAvgMs: 11.4,
+            improvementPct: 72.6,
+            intercepted: false,
+            topResults: results.slice(0, 5).map((r) => ({ name: r.resolver.name, category: r.resolver.category, avgMs: r.overall.avgMs, p95Ms: r.overall.p95Ms, jitterMs: r.overall.jitterMs, lossPct: r.overall.lossPct }))
+          });
+        }
         return {
-          version: '1.5.0',
+          version: '1.5.1',
           durationMs: 1420,
           options: opts,
           results,
@@ -2849,19 +3032,19 @@
       },
       applyResolver(id) {
         const r = resolvers.find((x) => x.id === id);
-        if (!r || !r.ipv4) return { success: false, message: 'No IPv4 addresses available.' };
+        if (!r || !r.ipv4 || r.ipv4.length === 0) return { success: false, message: 'No IPv4 addresses available.' };
         demoBackup = { adapterId: demoNet.active.id, adapterName: demoNet.active.name, dnsManual: demoNet.active.dnsManual, addresses: [...demoNet.active.dns], savedAt: new Date().toISOString() };
         demoNet.systemDns = r.ipv4;
         demoNet.active.dns = r.ipv4;
         demoNet.active.dnsManual = true;
-        return { success: true, message: `Applied ${r.name} (${r.ipv4.join(', ')}) to Wi-Fi and flushed DNS cache.`, addresses: r.ipv4, network: demoNet, backup: demoBackup };
+        return { success: true, message: `Applied ${r.name} (${r.ipv4.join(', ')}) to Wi-Fi and flushed DNS cache.`, addresses: r.ipv4, network: demoNet, backup: demoBackup, resolvers };
       },
       resetDNS() {
         demoBackup = { adapterId: demoNet.active.id, adapterName: demoNet.active.name, dnsManual: demoNet.active.dnsManual, addresses: [...demoNet.active.dns], savedAt: new Date().toISOString() };
         demoNet.systemDns = ['192.168.1.1'];
         demoNet.active.dns = ['192.168.1.1'];
         demoNet.active.dnsManual = false;
-        return { success: true, message: 'Reset Wi-Fi to automatic (DHCP) DNS and flushed resolver cache.', network: demoNet, backup: demoBackup };
+        return { success: true, message: 'Reset Wi-Fi to automatic (DHCP) DNS and flushed resolver cache.', network: demoNet, backup: demoBackup, resolvers };
       },
       restorePreviousDNS() {
         if (!demoBackup) return { success: false, message: 'No previous DNS backup saved for Wi-Fi.' };
@@ -2871,37 +3054,51 @@
           demoNet.systemDns = [...b.addresses];
           demoNet.active.dns = [...b.addresses];
           demoNet.active.dnsManual = true;
-          return { success: true, message: `Restored previous static DNS (${b.addresses.join(', ')}) on Wi-Fi.`, addresses: b.addresses, network: demoNet, backup: null };
+          return { success: true, message: `Restored previous static DNS (${b.addresses.join(', ')}) on Wi-Fi.`, addresses: b.addresses, network: demoNet, backup: null, resolvers };
         }
         demoNet.systemDns = ['192.168.1.1'];
         demoNet.active.dns = ['192.168.1.1'];
         demoNet.active.dnsManual = false;
-        return { success: true, message: 'Restored Wi-Fi to previous automatic (DHCP) DNS.', network: demoNet, backup: null };
+        return { success: true, message: 'Restored Wi-Fi to previous automatic (DHCP) DNS.', network: demoNet, backup: null, resolvers };
       },
       lookupDomain(req) {
         const domain = String(req.domain || 'example.com').trim().toLowerCase();
         const rtype = String(req.recordType || 'A').toUpperCase();
         const proto = String(req.protocol || 'udp').toLowerCase();
-        const samplePool = resolvers.slice(0, 6);
+        const scope = Array.isArray(req.resolverIds) && req.resolverIds[0] ? req.resolverIds[0] : 'key';
+        let samplePool = resolvers.slice(0, 6);
+        if (scope === 'system') samplePool = resolvers.filter((r) => r.source === 'system' || r.source === 'gateway');
+        else if (scope === 'all') samplePool = resolvers;
+        const fmtEndpoint = (r) => {
+          if (proto === 'doh') return r.doh || '';
+          if (proto === 'dot') return r.dot ? `${r.dot}:853` : '';
+          return r.ipv4 && r.ipv4[0] ? `${r.ipv4[0]}:53` : '';
+        };
         const results = samplePool.map((r, i) => {
+          const ep = fmtEndpoint(r);
+          if (!ep) {
+            return { resolverId: r.id, resolverName: r.name, endpoint: '', protocol: proto, status: 'skipped', latencyMs: 0, dnssec: false, blocked: false, error: `No endpoint for ${proto.toUpperCase()}` };
+          }
           const isBlocker = r.id === 'adguard' || r.id === 'controld-adblock' || r.id === 'dns4eu-adblock';
           if (domain.includes('doubleclick') && isBlocker) {
-            return { resolverId: r.id, resolverName: r.name, endpoint: `${(r.ipv4 && r.ipv4[0]) || r.doh}:53`, protocol: proto, status: 'blocked', rcode: 'NOERROR', latencyMs: 14.2 + i * 2, dnssec: true, blocked: true, blockMethod: 'sinkhole-ip', answers: [{ name: domain, type: rtype, ttl: 60, value: '0.0.0.0' }] };
+            return { resolverId: r.id, resolverName: r.name, endpoint: ep, protocol: proto, status: 'blocked', rcode: 'NOERROR', latencyMs: 14.2 + i * 2, dnssec: true, blocked: true, blockMethod: 'sinkhole-ip', answers: [{ name: domain, type: rtype, ttl: 60, value: '0.0.0.0' }] };
           }
           if (domain.includes('dnssec-failed')) {
-            return { resolverId: r.id, resolverName: r.name, endpoint: `${(r.ipv4 && r.ipv4[0]) || r.doh}:53`, protocol: proto, status: 'error', rcode: 'SERVFAIL', latencyMs: 18.4 + i * 2, dnssec: false, error: 'SERVFAIL' };
+            return { resolverId: r.id, resolverName: r.name, endpoint: ep, protocol: proto, status: 'error', rcode: 'SERVFAIL', latencyMs: 18.4 + i * 2, dnssec: false, error: 'SERVFAIL' };
           }
           const val = rtype === 'MX' ? `10 mail.${domain}` : rtype === 'TXT' ? 'v=spf1 -all' : rtype === 'AAAA' ? '2606:4700::1111' : '104.16.132.229';
-          return { resolverId: r.id, resolverName: r.name, endpoint: `${(r.ipv4 && r.ipv4[0]) || r.doh}:53`, protocol: proto, status: 'ok', rcode: 'NOERROR', latencyMs: 11.2 + i * 3.1, dnssec: true, blocked: false, answers: [{ name: domain, type: rtype, ttl: 300, value: val }] };
+          return { resolverId: r.id, resolverName: r.name, endpoint: ep, protocol: proto, status: 'ok', rcode: 'NOERROR', latencyMs: 11.2 + i * 3.1, dnssec: true, blocked: false, answers: [{ name: domain, type: rtype, ttl: 300, value: val }] };
         });
         return { domain, recordType: rtype, protocol: proto, results };
       },
       exportReport(r, fmt) {
+        if (!r || !Array.isArray(r.results)) return '';
         if (fmt === 'json') return JSON.stringify(r, null, 2);
+        const f = (v) => (typeof v === 'number' ? v.toFixed(2) : '—');
         if (fmt === 'csv') return 'rank,name,category,avg_ms,p95_ms,cached_ms,uncached_ms,jitter_ms,loss_pct,blocks_ads\n' +
-          r.results.map((s) => `${s.rank},${s.resolver.name},${s.resolver.category},${s.overall.avgMs},${s.overall.p95Ms},${s.cached.avgMs},${s.uncached.avgMs},${s.overall.jitterMs},${s.overall.lossPct},${s.filtering.blocksAds}`).join('\n');
+          r.results.map((s) => `${s.rank},${s.resolver.name},${s.resolver.category},${s.overall ? s.overall.avgMs : ''},${s.overall ? s.overall.p95Ms : ''},${s.cached ? s.cached.avgMs : ''},${s.uncached ? s.uncached.avgMs : ''},${s.overall ? s.overall.jitterMs : ''},${s.overall ? s.overall.lossPct : ''},${Boolean(s.filtering && s.filtering.blocksAds)}`).join('\n');
         return `# Resolv Benchmark Report\n\n| # | Resolver | Category | Avg (ms) | P95 | Cached | Uncached | Jitter | Loss | AdBlock |\n|---:|---|---|---:|---:|---:|---:|---:|---:|---|\n` +
-          r.results.map((s) => `| ${s.rank} | ${s.resolver.name} | ${s.resolver.category} | **${s.overall.avgMs}** | ${s.overall.p95Ms} | ${s.cached.avgMs} | ${s.uncached.avgMs} | ${s.overall.jitterMs} | ${s.overall.lossPct}% | ${s.filtering.blocksAds ? 'Yes' : 'No'} |`).join('\n');
+          r.results.map((s) => `| ${s.rank} | ${s.resolver.name} | ${s.resolver.category} | **${s.overall ? f(s.overall.avgMs) : s.status}** | ${s.overall ? f(s.overall.p95Ms) : '—'} | ${s.cached ? f(s.cached.avgMs) : '—'} | ${s.uncached ? f(s.uncached.avgMs) : '—'} | ${s.overall ? f(s.overall.jitterMs) : '—'} | ${s.overall ? `${s.overall.lossPct}%` : '—'} | ${s.filtering && s.filtering.blocksAds ? 'Yes' : 'No'} |`).join('\n');
       }
     };
   })();

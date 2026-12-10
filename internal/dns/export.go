@@ -124,18 +124,36 @@ func exportMarkdown(r *Report) string {
 		if addr == "" {
 			addr = s.Resolver.DoH
 		}
+		if addr == "" {
+			addr = s.Resolver.DoT
+		}
+		if addr == "" {
+			addr = "—"
+		}
+		isNonActive := s.Status == "failed" || s.Status == "skipped" || s.Status == "pending"
 		avg := ff(s.Overall.Avg)
-		if s.Status == "failed" || s.Status == "skipped" || s.Status == "pending" {
+		p95 := ff(s.Overall.P95)
+		cached := ff(s.Cached.Avg)
+		uncached := ff(s.Uncached.Avg)
+		minVal := ff(s.Overall.Min)
+		maxVal := ff(s.Overall.Max)
+		jitter := ff(s.Overall.Jitter)
+		loss := ff(s.Overall.Loss) + "%"
+		if isNonActive {
 			avg = s.Status
+			p95, cached, uncached, minVal, maxVal, jitter = "—", "—", "—", "—", "—", "—"
+			if s.Status == "skipped" || s.Status == "pending" {
+				loss = "—"
+			}
 		}
 		adBlock := "No"
 		if s.Filtering.BlocksAds {
 			adBlock = fmt.Sprintf("Yes (%d/%d)", s.Filtering.BlockedCount, s.Filtering.TestedCount)
 		}
-		fmt.Fprintf(&b, "| %d | %s | %s | `%s` | **%s** | %s | %s | %s | %s | %s | %s | %s%% | %s | %s |",
+		fmt.Fprintf(&b, "| %d | %s | %s | `%s` | **%s** | %s | %s | %s | %s | %s | %s | %s | %s | %s |",
 			s.Rank, mdCell(s.Resolver.Name), s.Resolver.Category, addr, avg,
-			ff(s.Overall.P95), ff(s.Cached.Avg), ff(s.Uncached.Avg), ff(s.Overall.Min), ff(s.Overall.Max), ff(s.Overall.Jitter),
-			ff(s.Overall.Loss), mdCell(protoAvg(s, ProtoUDP)), mdCell(protoAvg(s, ProtoDoH)))
+			p95, cached, uncached, minVal, maxVal, jitter,
+			loss, mdCell(protoAvg(s, ProtoUDP)), mdCell(protoAvg(s, ProtoDoH)))
 		if includeDoT {
 			fmt.Fprintf(&b, " %s |", mdCell(protoAvg(s, ProtoDoT)))
 		}

@@ -355,6 +355,11 @@ code {
   padding: 7px 14px;
   font-size: 12px;
 }
+.btn-primary:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+  pointer-events: none;
+}
 
 .btn-secondary {
   display: inline-flex;
@@ -817,6 +822,16 @@ code {
 .btn-apply-sm {
   padding: 4px 10px;
 }
+.btn-apply.is-active-btn {
+  border-color: rgba(16, 185, 129, 0.42);
+  color: #6ee7b7;
+  background-color: rgba(16, 185, 129, 0.08);
+}
+.btn-apply.is-active-btn:hover {
+  background-color: var(--emerald);
+  border-color: var(--emerald);
+  color: #03150e;
+}
 
 .btn-chip {
   padding: 5px 9px;
@@ -1024,6 +1039,7 @@ code {
   border: 1px solid var(--border-strong);
   border-radius: 14px;
   box-shadow: var(--highlight-top), 0 24px 56px rgba(0, 0, 0, 0.65);
+  animation: modalIn 130ms ease-out;
 }
 .modal-header {
   border-bottom: 1px solid var(--border-hairline);
@@ -1189,6 +1205,9 @@ code {
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--text-primary);
+  max-width: 100%;
+  word-break: break-all;
+  text-align: left;
 }
 .lookup-answer-pill:hover {
   border-color: rgba(16, 185, 129, 0.48);
@@ -1222,6 +1241,45 @@ code {
   padding: 9px 11px;
   color: var(--text-primary);
   resize: vertical;
+}
+
+.clickable-copy {
+  cursor: pointer;
+  transition: opacity 120ms ease;
+}
+.clickable-copy:hover {
+  opacity: 0.85;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+.is-spinning {
+  animation: spin 0.7s linear infinite;
+}
+
+@keyframes modalIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .modal-dialog,
+  .is-spinning {
+    animation: none;
+  }
+}
+
+body.has-compare-dock main {
+  padding-bottom: 84px;
 }
 
 /* Static Utility Classes (replaces external Tailwind Play CDN cleanly) */

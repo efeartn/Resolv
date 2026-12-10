@@ -399,6 +399,20 @@ func checkHijack(ctx context.Context, _ Resolver, p integrityProbe, timeout time
 	return res
 }
 
+// sameProvider reports whether two resolvers represent the same underlying
+// provider (identical IP or same /24 primary IPv4/IPv6 prefix, such as
+// 1.1.1.1 vs 1.1.1.2 or 9.9.9.9 vs 9.9.9.11).
+func sameProvider(a, b Resolver) bool {
+	if sameAddress(a, b) {
+		return true
+	}
+	pa, pb := a.PrimaryAddr(), b.PrimaryAddr()
+	if pa != "" && pb != "" && prefix(pa, 24) == prefix(pb, 24) {
+		return true
+	}
+	return false
+}
+
 // crossProviderCheck flags transparent proxies: if two *different* providers
 // are answered by the same upstream resolver over plain DNS, something on the
 // path is redirecting port 53 traffic.
@@ -421,7 +435,7 @@ func crossProviderCheck(results []*ServerResult) {
 			}
 			var others []string
 			for _, o := range group {
-				if o == r || sameAddress(o.Resolver, r.Resolver) {
+				if o == r || o.Resolver.Source == SourceSystem || o.Resolver.Source == SourceGateway || sameProvider(o.Resolver, r.Resolver) {
 					continue
 				}
 				others = append(others, o.Resolver.Name)
