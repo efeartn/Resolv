@@ -5,6 +5,7 @@
 
   **Cross-Platform DNS Protocol Benchmarker, Privacy Probe & One-Click Switcher**
 
+  [![Website](https://img.shields.io/badge/Website-Open%20Site-10b981?style=flat)](https://efeartn.github.io/Resolv/)
   [![Build & Release](https://github.com/efeartn/Resolv/actions/workflows/release.yml/badge.svg)](https://github.com/efeartn/Resolv/actions/workflows/release.yml)
   [![Latest Release](https://img.shields.io/github/v/release/efeartn/Resolv?color=10b981&label=release)](https://github.com/efeartn/Resolv/releases/latest)
   [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-10b981.svg)](./LICENSE)
@@ -13,6 +14,7 @@
   [![Platforms](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-27272a)](#download-pre-built-binaries)
 
   <p align="center">
+    <a href="https://efeartn.github.io/Resolv/"><strong>Open Website</strong></a> ·
     <a href="#download-pre-built-binaries"><strong>Download Binaries</strong></a> ·
     <a href="#interface-preview"><strong>Screenshots</strong></a> ·
     <a href="#key-capabilities"><strong>Capabilities</strong></a> ·
@@ -28,6 +30,8 @@
 **Resolv** is a native, standalone cross-platform desktop utility for **Windows**, **macOS**, and **Linux** built with **Go**, [`github.com/miekg/dns`](https://github.com/miekg/dns), and **Wails v2** (OS-native webviews: WebView2 on Windows, WKWebView on macOS, WebKitGTK on Linux).
 
 Unlike generic network tools that rely on `ICMP ping` (which measures ICMP echo response rather than actual DNS resolution performance and is frequently rate-limited or deprioritized by anycast routers), **Resolv** speaks the DNS wire protocol directly over **UDP (`:53`)**, **TCP (`:53`)**, **DoH (RFC 8484)**, and **DoT (`:853`)**.
+
+> 🌐 **Project Website & Interactive Preview:** [Open Website (`efeartn.github.io/Resolv`)](https://efeartn.github.io/Resolv/) — interactive Simple/Pro/Lookup preview, OS-aware downloads, and SHA-256 verification commands.
 
 ---
 

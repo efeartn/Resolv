@@ -1,0 +1,556 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Copyright (C) 2026 Resolv contributors -->
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Resolv — Cross-Platform DNS Latency, Privacy &amp; Hijack Benchmark</title>
+  <meta name="description" content="Resolv is a free, open-source, portable DNS benchmark &amp; switcher for Windows, macOS, and Linux. Benchmark UDP, TCP, DoH, and DoT with cached vs. uncached latency, P95, jitter, DNSSEC, AdBlock, and ISP hijack detection." />
+  <link rel="canonical" href="https://efeartn.github.io/Resolv/" />
+  <meta name="theme-color" content="#08090d" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+
+  <!-- Open Graph / Social Sharing -->
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Resolv" />
+  <meta property="og:title" content="Resolv — Measure real DNS speed. Switch in one click." />
+  <meta property="og:description" content="Portable cross-platform DNS benchmark &amp; switcher in pure Go. Tests UDP :53, DoH, DoT :853, TCP, DNSSEC, AdBlock &amp; port-53 hijacking." />
+  <meta property="og:url" content="https://efeartn.github.io/Resolv/" />
+  <meta property="og:image" content="https://efeartn.github.io/Resolv/og-image.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+
+  <!-- Twitter Card -->
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Resolv — Measure real DNS speed. Switch in one click." />
+  <meta name="twitter:description" content="Portable cross-platform DNS benchmark &amp; switcher for Windows, macOS, and Linux. Zero installers, zero telemetry." />
+  <meta name="twitter:image" content="https://efeartn.github.io/Resolv/og-image.png" />
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "Resolv",
+    "applicationCategory": "UtilitiesApplication",
+    "operatingSystem": "Windows 10/11, macOS 12+, Linux (x64, ARM64)",
+    "license": "https://www.gnu.org/licenses/gpl-3.0.html",
+    "softwareVersion": "1.5.1",
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    },
+    "url": "https://efeartn.github.io/Resolv/",
+    "downloadUrl": "https://github.com/efeartn/Resolv/releases/latest",
+    "description": "Portable cross-platform DNS protocol benchmarker, privacy probe, and one-click switcher built with Go and Wails v2."
+  }
+  </script>
+
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body class="site-body">
+
+  <!-- Sticky Top Navigation -->
+  <header class="site-header">
+    <div class="container header-inner">
+      <a href="#top" class="brand" aria-label="Resolv Home">
+        <img src="./icon.svg" alt="Resolv" class="brand-icon" width="30" height="30" />
+        <span class="brand-name">Resolv</span>
+        <span id="releaseVersionBadge" class="tag-version font-mono">v1.5.1</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#preview">Preview</a>
+        <a href="#engine">Engine</a>
+        <a href="#compare">Compare</a>
+        <a href="#download">Download</a>
+        <a href="#faq">FAQ</a>
+      </nav>
+
+      <div class="header-actions">
+        <a href="https://github.com/efeartn/Resolv" target="_blank" rel="noreferrer" class="btn-ghost">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.11.78-.25.78-.55 0-.27-.01-1.17-.02-2.12-3.2.7-3.87-1.35-3.87-1.35-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.19-3.08-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a10.9 10.9 0 0 1 5.78 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.8 1.19 1.83 1.19 3.08 0 4.41-2.69 5.38-5.26 5.67.41.36.78 1.06.78 2.14 0 1.55-.01 2.79-.01 3.17 0 .31.21.67.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
+          <span>GitHub</span>
+        </a>
+        <a href="#download" class="btn-primary btn-sm">Download</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+
+    <!-- Hero -->
+    <section class="hero-section">
+      <div class="hero-grid-bg" aria-hidden="true"></div>
+      <div class="container hero-inner">
+        <div class="hero-kicker font-mono">OPEN-SOURCE · GNU GPLv3 · PORTABLE BINARY · ZERO TELEMETRY</div>
+        <h1 class="hero-title">
+          Measure real DNS speed.<br />
+          <span class="text-emerald">Switch in one click.</span>
+        </h1>
+        <p class="hero-lead">
+          Resolv is a native, single-file utility for Windows, macOS, and Linux. It speaks the DNS wire protocol directly over
+          <strong>UDP :53</strong>, <strong>TCP</strong>, <strong>DoH</strong>, and <strong>DoT</strong> to measure cached vs. uncached latency, P95, jitter, DNSSEC, ad-blocking, and ISP port-53 hijacking—then applies the winner with instant Undo.
+        </p>
+
+        <div class="hero-cta-row">
+          <div class="hero-primary-stack">
+            <a id="heroDownloadBtn" href="https://github.com/efeartn/Resolv/releases/latest" class="btn-primary btn-lg">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span id="heroDownloadLabel">Download Latest Release</span>
+            </a>
+            <div id="heroDownloadMeta" class="hero-dl-meta font-mono">Portable single binary · SHA-256 verified</div>
+          </div>
+          <a href="#download" class="btn-secondary btn-lg">All 4 Platforms</a>
+          <a href="https://github.com/efeartn/Resolv" target="_blank" rel="noreferrer" class="btn-secondary btn-lg">View Source on GitHub</a>
+        </div>
+
+        <div class="spec-strip">
+          <div class="spec-cell">
+            <div class="spec-value font-mono">4 Wire Transports</div>
+            <div class="spec-label">UDP :53 · TCP · DoH · DoT :853</div>
+          </div>
+          <div class="spec-cell">
+            <div class="spec-value font-mono">18+ Built-In Resolvers</div>
+            <div class="spec-label">Cloudflare · Quad9 · AdGuard · DNS4EU · Custom</div>
+          </div>
+          <div class="spec-cell">
+            <div class="spec-value font-mono">4 Portable Targets</div>
+            <div class="spec-label">Windows · macOS Universal · Linux x64 &amp; ARM64</div>
+          </div>
+          <div class="spec-cell">
+            <div class="spec-value font-mono">Zero Installers</div>
+            <div class="spec-label">No background daemon · Instant DNS Undo</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 01 / Interactive Instrument Preview -->
+    <section id="preview" class="section">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <div class="section-kicker font-mono">01 / INTERACTIVE INSTRUMENT PREVIEW</div>
+            <h2 class="section-title">Approachable when you want speed. Forensic when you want proof.</h2>
+          </div>
+          <p class="section-sub">
+            Switch between <strong>Simple View</strong>, <strong>Pro Telemetry</strong>, and the built-in <strong>DNS Lookup Lab</strong> using the live sample below.
+          </p>
+        </div>
+
+        <div class="instrument-frame">
+          <div class="instrument-chrome">
+            <div class="chrome-left">
+              <span class="chrome-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+              <img src="./icon.svg" alt="" width="18" height="18" class="chrome-app-icon" />
+              <span class="font-mono chrome-title">Resolv v1.5.1</span>
+              <span class="chrome-adapter font-mono">Wi-Fi · 192.168.1.42 · GW 192.168.1.1</span>
+            </div>
+
+            <div id="previewTabGroup" class="mode-track" role="tablist" aria-label="Interactive Preview Modes">
+              <button type="button" data-preview-tab="simple" role="tab" aria-selected="true" class="mode-tab active">Simple View</button>
+              <button type="button" data-preview-tab="pro" role="tab" aria-selected="false" class="mode-tab">Pro Telemetry</button>
+              <button type="button" data-preview-tab="lookup" role="tab" aria-selected="false" class="mode-tab">DNS Lookup Lab</button>
+            </div>
+          </div>
+
+          <!-- Preview Mode 1: Simple View -->
+          <div id="previewPanelSimple" class="preview-body">
+            <div class="winner-banner">
+              <div class="winner-left">
+                <div class="winner-rank font-mono">#1</div>
+                <div>
+                  <div class="winner-badges">
+                    <span class="badge-pill badge-emerald font-mono">RECOMMENDED DNS</span>
+                    <span class="badge-pill badge-emerald font-mono">11.4 ms avg</span>
+                  </div>
+                  <div class="winner-headline">Cloudflare is 73% faster than your current DNS</div>
+                  <div class="winner-detail font-mono">Average 11.4 ms · P95 17.4 ms · jitter 1.6 ms · 0% packet loss · Privacy</div>
+                </div>
+              </div>
+              <div class="winner-cta">
+                <span class="fake-btn-sec">Copy Endpoints</span>
+                <span class="fake-btn-pri">Apply Best DNS</span>
+              </div>
+            </div>
+
+            <div class="preview-toolbar">
+              <div id="previewCatGroup" class="cat-group">
+                <button type="button" data-preview-cat="all" class="cat-chip active">All Resolvers</button>
+                <button type="button" data-preview-cat="Privacy" class="cat-chip">Privacy</button>
+                <button type="button" data-preview-cat="Ad-blocking" class="cat-chip">Ad-blocking</button>
+                <button type="button" data-preview-cat="Standard" class="cat-chip">Standard</button>
+                <button type="button" data-preview-cat="Family" class="cat-chip">Family</button>
+              </div>
+              <div class="legend font-mono">
+                <span><i class="dot dot-emerald"></i>&lt;20ms</span>
+                <span><i class="dot dot-amber"></i>20–60ms</span>
+                <span><i class="dot dot-rose"></i>&gt;60ms</span>
+              </div>
+            </div>
+
+            <div id="previewSimpleList" class="simple-list"></div>
+          </div>
+
+          <!-- Preview Mode 2: Pro Telemetry -->
+          <div id="previewPanelPro" class="preview-body hidden">
+            <div class="pro-note font-mono">
+              <span>Click any column header to sort · Hover range bars for Min / Avg / P95 / Max breakdown</span>
+              <span class="text-cyan">DoH (RFC 8484) benchmarked alongside UDP :53</span>
+            </div>
+            <div class="table-scroll">
+              <table class="pro-table">
+                <thead>
+                  <tr id="previewProHead"></tr>
+                </thead>
+                <tbody id="previewProBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Preview Mode 3: DNS Lookup Lab -->
+          <div id="previewPanelLookup" class="preview-body hidden">
+            <div class="lookup-toolbar">
+              <div class="lookup-prompt font-mono">Sample queries:</div>
+              <div id="previewLookupSamples" class="cat-group">
+                <button type="button" data-lookup-sample="cloudflare" class="cat-chip active font-mono">cloudflare.com (A)</button>
+                <button type="button" data-lookup-sample="doubleclick" class="cat-chip font-mono">doubleclick.net (AdBlock)</button>
+                <button type="button" data-lookup-sample="dnssec" class="cat-chip font-mono">dnssec-failed.org (DNSSEC)</button>
+              </div>
+            </div>
+            <div id="previewLookupMeta" class="lookup-meta font-mono"></div>
+            <div id="previewLookupList" class="lookup-list"></div>
+          </div>
+        </div>
+
+        <p class="preview-caption font-mono">
+          Interactive sample preview of Resolv — actual latency depends on your ISP peering and physical location.
+        </p>
+      </div>
+    </section>
+
+    <!-- 02 / Architecture & Capabilities -->
+    <section id="engine" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <div class="section-kicker font-mono">02 / PURE-GO DNS ENGINE &amp; SECURITY PROBES</div>
+            <h2 class="section-title">Built to measure what your browser actually experiences.</h2>
+          </div>
+          <p class="section-sub">
+            Generic ping tools measure router ICMP echo replies. Resolv benchmarks real DNS resolution without saturating your router queue.
+          </p>
+        </div>
+
+        <div class="cap-grid">
+          <!-- Card 1 -->
+          <article class="cap-card">
+            <div class="cap-top">
+              <span class="cap-num font-mono">01</span>
+              <h3>True Wire-Protocol Benchmarking</h3>
+            </div>
+            <p>
+              Speaks raw DNS over <strong>UDP :53</strong>, <strong>TCP :53</strong> (RFC 7766 reuse), <strong>DoH</strong> (RFC 8484 HTTP/2), and <strong>DoT :853</strong>. An untimed warm-up primes TLS/HTTP2 sessions first, then staggered 12-worker round-robin queries prevent router bufferbloat.
+            </p>
+            <div class="cap-widget font-mono">
+              <div class="cap-w-row">
+                <span class="text-secondary">Edge Cache Hit (cloudflare.com)</span>
+                <span class="text-emerald">7.8 ms</span>
+              </div>
+              <div class="cap-bar"><span style="width: 32%" class="fill-emerald"></span></div>
+              <div class="cap-w-row">
+                <span class="text-secondary">UUID Recursive (&lt;uuid&gt;.example.com)</span>
+                <span class="text-cyan">15.0 ms</span>
+              </div>
+              <div class="cap-bar"><span style="width: 64%" class="fill-cyan"></span></div>
+            </div>
+          </article>
+
+          <!-- Card 2 -->
+          <article class="cap-card">
+            <div class="cap-top">
+              <span class="cap-num font-mono">02</span>
+              <h3>Integrity, Privacy &amp; Hijack Probes</h3>
+            </div>
+            <p>
+              Every benchmark can automatically audit DNSSEC validation, ad/tracker sinkholing, and transparent port-53 interception so you know whether your ISP or public Wi-Fi is rewriting answers behind the scenes.
+            </p>
+            <div class="cap-widget font-mono">
+              <div class="cap-check"><span class="badge-pill badge-emerald">PASS</span><span>RFC 5737 canary <code>192.0.2.53:53</code> silent (no port-53 proxy)</span></div>
+              <div class="cap-check"><span class="badge-pill badge-emerald">VALID</span><span><code>dnssec-failed.org</code> rejected with <code>SERVFAIL</code></span></div>
+              <div class="cap-check"><span class="badge-pill badge-purple">BLOCK</span><span><code>doubleclick.net</code> sinkholed on AdBlock providers</span></div>
+              <div class="cap-check"><span class="badge-pill badge-cyan">MATCH</span><span><code>whoami.akamai.net</code> UDP vs. DoH egress verified</span></div>
+            </div>
+          </article>
+
+          <!-- Card 3 -->
+          <article class="cap-card">
+            <div class="cap-top">
+              <span class="cap-num font-mono">03</span>
+              <h3>One-Click Switching + Instant Undo</h3>
+            </div>
+            <p>
+              Validates every IP through <code>net.ParseIP</code> before touching OS network APIs, flushes the local resolver cache automatically, and records your prior static or DHCP config per adapter in <code>dns_backups.json</code> for one-click rollback.
+            </p>
+            <div class="cap-widget font-mono cap-os-rows">
+              <div><span class="text-primary">Windows</span><span class="text-secondary">Set-DnsClientServerAddress + UAC</span></div>
+              <div><span class="text-primary">macOS</span><span class="text-secondary">networksetup + osascript + mDNSResponder</span></div>
+              <div><span class="text-primary">Linux</span><span class="text-secondary">nmcli / resolvectl + Polkit (Wayland &amp; X11)</span></div>
+            </div>
+          </article>
+
+          <!-- Card 4 -->
+          <article class="cap-card">
+            <div class="cap-top">
+              <span class="cap-num font-mono">04</span>
+              <h3>Simple by Default, Deep When Needed</h3>
+            </div>
+            <p>
+              Keep Simple View clean for a 10-second check, or flip to <strong>Pro Telemetry</strong> for DoT/TCP benchmarks, Gaming/Streaming/Dev cached domain presets, Side-by-Side 3-way Compare, <code>&lt;1s</code> single-resolver Retest, and Markdown/CSV/JSON exports.
+            </p>
+            <div class="cap-widget font-mono cap-tags-row">
+              <span class="badge-pill badge-neutral">Lookup Lab (L)</span>
+              <span class="badge-pill badge-neutral">3-Way Compare</span>
+              <span class="badge-pill badge-neutral">Custom Domains</span>
+              <span class="badge-pill badge-neutral">History Deltas</span>
+              <span class="badge-pill badge-neutral">SHA-256 Updater</span>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- 03 / Comparison Matrix -->
+    <section id="compare" class="section">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <div class="section-kicker font-mono">03 / HOW RESOLV COMPARES</div>
+            <h2 class="section-title">Built for modern encrypted DNS and all three desktop OSes.</h2>
+          </div>
+          <p class="section-sub">
+            An honest look at how Resolv differs from legacy Windows-only utilities and manual command-line scripts.
+          </p>
+        </div>
+
+        <div class="panel table-scroll">
+          <table class="compare-matrix">
+            <thead>
+              <tr>
+                <th>Capability</th>
+                <th class="col-resolv">Resolv</th>
+                <th>GRC DNS Benchmark</th>
+                <th>Manual <code>dig</code> / CLI Scripts</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Windows, macOS (Universal) &amp; Linux (x64 / ARM64)</td>
+                <td class="col-resolv text-emerald font-mono">Native (4 binaries)</td>
+                <td class="text-secondary">Windows only (Wine on Unix)</td>
+                <td class="text-secondary">Unix / manual install</td>
+              </tr>
+              <tr>
+                <td>Encrypted DoH (RFC 8484) &amp; DoT (:853) Benchmarking</td>
+                <td class="col-resolv text-emerald font-mono">UDP · TCP · DoH · DoT</td>
+                <td class="text-secondary">UDP / TCP :53 only</td>
+                <td class="text-secondary">Requires extra tools (<code>kdig</code>/<code>doggo</code>)</td>
+              </tr>
+              <tr>
+                <td>Cached vs. Uncached (UUID), P95 &amp; Jitter (&sigma;)</td>
+                <td class="col-resolv text-emerald font-mono">Built-in + SVG sparklines</td>
+                <td class="text-secondary">Cached / Uncached / Dotcom</td>
+                <td class="text-secondary">Manual scripting</td>
+              </tr>
+              <tr>
+                <td>Port-53 Hijack, DNSSEC &amp; AdBlock Canary Audits</td>
+                <td class="col-resolv text-emerald font-mono">Automated per run</td>
+                <td class="text-secondary">DNSSEC only</td>
+                <td class="text-secondary">Manual queries</td>
+              </tr>
+              <tr>
+                <td>One-Click OS DNS Apply, Cache Flush &amp; Undo Rollback</td>
+                <td class="col-resolv text-emerald font-mono">1-Click Apply + Undo</td>
+                <td class="text-secondary">Copy IP addresses manually</td>
+                <td class="text-secondary">OS-specific commands</td>
+              </tr>
+              <tr>
+                <td>Portable, Open-Source &amp; SHA-256 Verified Releases</td>
+                <td class="col-resolv text-emerald font-mono">GPL-3.0-or-later</td>
+                <td class="text-secondary">Freeware (closed source)</td>
+                <td class="text-secondary">N/A</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- 04 / Portable Downloads & SHA-256 Verification -->
+    <section id="download" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <div class="section-kicker font-mono">04 / PORTABLE RELEASES · ZERO INSTALLERS</div>
+            <h2 class="section-title">Download and run anywhere.</h2>
+          </div>
+          <p class="section-sub">
+            Every release is compiled by GitHub Actions across all 4 targets with an auditable <code>SHA256SUMS.txt</code> manifest.
+          </p>
+        </div>
+
+        <div id="downloadGrid" class="dl-grid">
+          <article class="dl-card" data-platform-card="windows">
+            <div class="dl-card-head">
+              <div>
+                <div class="dl-os">Windows 10 / 11</div>
+                <div class="dl-arch font-mono">x86_64 (amd64) · WebView2</div>
+              </div>
+              <span class="dl-rec-badge hidden font-mono">Recommended</span>
+            </div>
+            <div class="dl-file font-mono">resolv-windows-amd64.exe <span class="dl-size" data-asset-size="resolv-windows-amd64.exe">~12.4 MB</span></div>
+            <p class="dl-note">Standalone portable executable. UAC is requested only when applying or resetting system DNS.</p>
+            <a href="https://github.com/efeartn/Resolv/releases/latest/download/resolv-windows-amd64.exe" class="btn-primary btn-full">Download .exe</a>
+          </article>
+
+          <article class="dl-card" data-platform-card="macos">
+            <div class="dl-card-head">
+              <div>
+                <div class="dl-os">macOS 12+</div>
+                <div class="dl-arch font-mono">Universal (Apple Silicon + Intel)</div>
+              </div>
+              <span class="dl-rec-badge hidden font-mono">Recommended</span>
+            </div>
+            <div class="dl-file font-mono">resolv-macos-universal.zip <span class="dl-size" data-asset-size="resolv-macos-universal.zip">~8.5 MB</span></div>
+            <p class="dl-note">Native <code>WKWebView</code> app bundle. Move <code>Resolv.app</code> to Applications; strip quarantine if unsigned.</p>
+            <a href="https://github.com/efeartn/Resolv/releases/latest/download/resolv-macos-universal.zip" class="btn-primary btn-full">Download .zip</a>
+          </article>
+
+          <article class="dl-card" data-platform-card="linux-amd64">
+            <div class="dl-card-head">
+              <div>
+                <div class="dl-os">Linux x64</div>
+                <div class="dl-arch font-mono">x86_64 · Wayland &amp; X11</div>
+              </div>
+              <span class="dl-rec-badge hidden font-mono">Recommended</span>
+            </div>
+            <div class="dl-file font-mono">resolv-linux-amd64 <span class="dl-size" data-asset-size="resolv-linux-amd64">~11.3 MB</span></div>
+            <p class="dl-note">Native Wayland/X11 binary with NVIDIA/VM DMA-BUF guards. Requires <code>libwebkit2gtk-4.1-0</code>.</p>
+            <a href="https://github.com/efeartn/Resolv/releases/latest/download/resolv-linux-amd64" class="btn-primary btn-full">Download Binary</a>
+          </article>
+
+          <article class="dl-card" data-platform-card="linux-arm64">
+            <div class="dl-card-head">
+              <div>
+                <div class="dl-os">Linux ARM64</div>
+                <div class="dl-arch font-mono">aarch64 · Wayland &amp; X11</div>
+              </div>
+              <span class="dl-rec-badge hidden font-mono">Recommended</span>
+            </div>
+            <div class="dl-file font-mono">resolv-linux-arm64 <span class="dl-size" data-asset-size="resolv-linux-arm64">~10.5 MB</span></div>
+            <p class="dl-note">Built for Raspberry Pi, ARM laptops, and Linux VMs. Uses <code>nmcli</code> or <code>resolvectl</code> via Polkit.</p>
+            <a href="https://github.com/efeartn/Resolv/releases/latest/download/resolv-linux-arm64" class="btn-primary btn-full">Download Binary</a>
+          </article>
+        </div>
+
+        <div class="verify-panel">
+          <div class="verify-head">
+            <div>
+              <div class="verify-title">First-Run &amp; SHA-256 Verification</div>
+              <div class="verify-sub font-mono">
+                Verify every binary against <a href="https://github.com/efeartn/Resolv/releases/latest/download/SHA256SUMS.txt" class="text-emerald link-underline">SHA256SUMS.txt</a> or browse <a href="https://github.com/efeartn/Resolv/releases" target="_blank" rel="noreferrer" class="text-cyan link-underline">all releases</a>.
+              </div>
+            </div>
+            <div id="verifyTabs" class="mode-track" role="tablist" aria-label="Verification Platform">
+              <button type="button" data-verify-tab="windows" role="tab" aria-selected="true" class="mode-tab active">Windows</button>
+              <button type="button" data-verify-tab="macos" role="tab" aria-selected="false" class="mode-tab">macOS</button>
+              <button type="button" data-verify-tab="linux" role="tab" aria-selected="false" class="mode-tab">Linux</button>
+            </div>
+          </div>
+          <div class="verify-code-row">
+            <pre id="verifyCmdCode" class="verify-code font-mono"></pre>
+            <button id="copyVerifyCmdBtn" type="button" class="btn-secondary shrink-0">Copy</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 05 / Technical FAQ -->
+    <section id="faq" class="section">
+      <div class="container faq-container">
+        <div class="section-head">
+          <div>
+            <div class="section-kicker font-mono">05 / TECHNICAL FAQ</div>
+            <h2 class="section-title">Practical questions, direct answers.</h2>
+          </div>
+        </div>
+
+        <div class="faq-list">
+          <details class="faq-item" open>
+            <summary>Why not just use <code>ping 1.1.1.1</code>?</summary>
+            <p>
+              <code>ping</code> sends ICMP echo packets, which routers and anycast DNS POPs frequently deprioritize or rate-limit, and it never exercises the DNS resolver daemon, cache layer, TLS handshake, or HTTP/2 DoH path. Resolv sends genuine DNS wire queries for both cached domains and uncached random UUID subdomains.
+            </p>
+          </details>
+
+          <details class="faq-item">
+            <summary>Why does macOS Gatekeeper or Windows SmartScreen warn on unsigned builds?</summary>
+            <p>
+              Resolv is an open-source community project compiled publicly on GitHub Actions without paid commercial code-signing certificates. You can inspect the exact source and build workflow, verify the binary digest against <code>SHA256SUMS.txt</code>, and on macOS clear quarantine with <code>xattr -cr /Applications/Resolv.app</code>.
+            </p>
+          </details>
+
+          <details class="faq-item">
+            <summary>Does Resolv run in the background or collect any telemetry?</summary>
+            <p>
+              No. Resolv is a portable on-demand utility: it exits completely when you close the window, leaves no background service running, and sends zero analytics. The only outbound request besides your DNS benchmarks is an optional GitHub Releases update check (which you can toggle off in Settings).
+            </p>
+          </details>
+
+          <details class="faq-item">
+            <summary>Can I revert my DNS settings if something goes wrong?</summary>
+            <p>
+              Yes. Before Resolv changes any adapter's DNS, it saves your previous static IPs or DHCP state in <code>dns_backups.json</code> and shows a one-click <strong>Undo DNS</strong> / <strong>Undo DHCP</strong> link right on the System DNS card—plus a <strong>Reset DHCP</strong> button at any time.
+            </p>
+          </details>
+
+          <details class="faq-item">
+            <summary>Where are settings, custom resolvers, and history stored?</summary>
+            <p>
+              Inside your OS user config directory (<code>%AppData%\Resolv</code> on Windows, <code>~/Library/Application Support/Resolv</code> on macOS, <code>~/.config/Resolv</code> on Linux) so replacing or auto-updating the portable binary never resets your preferences.
+            </p>
+          </details>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- Footer -->
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <img src="./icon.svg" alt="" width="24" height="24" class="brand-icon" />
+        <div>
+          <div class="footer-title">Resolv <span class="text-muted font-mono">· GPL-3.0-or-later</span></div>
+          <div class="footer-sub">Pure-Go DNS Benchmark, Privacy Probe &amp; Switcher · No tracking, no ads, no installers.</div>
+        </div>
+      </div>
+
+      <div class="footer-links">
+        <a href="https://github.com/efeartn/Resolv" target="_blank" rel="noreferrer">GitHub Repo</a>
+        <a href="https://github.com/efeartn/Resolv/releases" target="_blank" rel="noreferrer">Releases</a>
+        <a href="https://github.com/efeartn/Resolv/blob/main/CHANGELOG.md" target="_blank" rel="noreferrer">Changelog</a>
+        <a href="https://github.com/efeartn/Resolv/issues" target="_blank" rel="noreferrer">Issues</a>
+        <button id="shareSiteBtn" type="button" class="btn-secondary btn-sm">
+          <span id="shareSiteLabel">Share / Copy Link</span>
+        </button>
+      </div>
+    </div>
+  </footer>
+
+  <script src="./script.js"></script>
+</body>
+</html>
