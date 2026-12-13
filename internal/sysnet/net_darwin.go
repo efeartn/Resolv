@@ -142,7 +142,14 @@ func detect(ctx context.Context) (*Info, error) {
 			continue
 		}
 		addrs, _ := ni.Addrs()
-		if len(addrs) == 0 {
+		usable := false
+		for _, addr := range addrs {
+			if ip, ok := addr.(*net.IPNet); ok && ip.IP.IsGlobalUnicast() {
+				usable = true
+				break
+			}
+		}
+		if !usable {
 			continue
 		}
 		iface := Adapter{
@@ -160,6 +167,8 @@ func detect(ctx context.Context) (*Info, error) {
 				iface.DNSManual = true
 				iface.DNS = ips
 			}
+		} else {
+			iface.DNSReadError = true
 		}
 		info.Interfaces = append(info.Interfaces, iface)
 	}
@@ -172,6 +181,10 @@ func detect(ctx context.Context) (*Info, error) {
 			info.Active = &info.Interfaces[i]
 			break
 		}
+	}
+	if info.Active == nil && defDev != "" {
+		info.Warnings = append(info.Warnings, "The default route uses "+defDev+". Select a network service explicitly to change DNS.")
+		return info, ErrNoInterface
 	}
 	if info.Active == nil && len(info.Interfaces) > 0 {
 		info.Active = &info.Interfaces[0]

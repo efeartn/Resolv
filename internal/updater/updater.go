@@ -67,6 +67,9 @@ type semver struct {
 	pre                 string
 }
 
+const maxAssetBytes = 256 << 20
+
+var stableTag = regexp.MustCompile(`^[vV]?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 var reDigits = regexp.MustCompile(`^\d+`)
 
 // ParseSemver parses a version string like "v1.1.0" or "1.1.0-beta.1".
@@ -180,10 +183,13 @@ func checkForUpdatesFromEndpoint(ctx context.Context, endpoint, currentVersion s
 	}
 
 	var rel ghRelease
-	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&rel); err != nil {
 		return nil, fmt.Errorf("invalid release payload: %w", err)
 	}
 
+	if rel.Draft || rel.Prerelease || !stableTag.MatchString(rel.TagName) {
+		return nil, errors.New("expected a stable release with a valid version tag")
+	}
 	targetAsset := PlatformArtifactName()
 	var binAsset, sumsAsset *ghAsset
 	for i := range rel.Assets {
@@ -198,8 +204,9 @@ func checkForUpdatesFromEndpoint(ctx context.Context, endpoint, currentVersion s
 
 	var expectedSHA string
 	if sumsAsset != nil && sumsAsset.BrowserDownloadURL != "" {
-		if sha, err := fetchChecksumFromURL(ctx, sumsAsset.BrowserDownloadURL, targetAsset, client); err == nil {
-			expectedSHA = sha
+		expectedSHA, err = fetchChecksumFromURL(ctx, sumsAsset.BrowserDownloadURL, targetAsset, client)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
 	}
 
@@ -231,11 +238,15 @@ func checkForUpdatesFromEndpoint(ctx context.Context, endpoint, currentVersion s
 		info.AssetURL = binAsset.BrowserDownloadURL
 		info.AssetName = binAsset.Name
 		info.AssetSize = binAsset.Size
-		info.AssetReady = info.AssetURL != "" && info.SHA256 != ""
+		info.AssetReady = info.AssetURL != "" && info.SHA256 != "" && info.AssetSize > 0 && info.AssetSize <= maxAssetBytes
 	}
 	if isNewer && !info.AssetReady {
 		if binAsset == nil {
 			info.UpdateNote = fmt.Sprintf("Release %s was published, but %s is still building on GitHub Actions. Check back in 2–3 minutes or open GitHub Release.", rel.TagName, targetAsset)
+		} else if err != nil {
+			info.UpdateNote = "Cannot verify the release checksum: " + err.Error()
+		} else if info.AssetSize <= 0 || info.AssetSize > maxAssetBytes {
+			info.UpdateNote = "Invalid release asset size."
 		} else if info.SHA256 == "" {
 			info.UpdateNote = "SHA256SUMS.txt verification manifest is missing or still uploading for this release."
 		}
@@ -261,18 +272,27 @@ func fetchChecksumFromURL(ctx context.Context, sumsURL, targetName string, clien
 		return "", fmt.Errorf("HTTP %d fetching checksums", resp.StatusCode)
 	}
 
-	sc := bufio.NewScanner(io.LimitReader(resp.Body, 512*1024))
+	src := &io.LimitedReader{R: resp.Body, N: 512*1024 + 1}
+	sc := bufio.NewScanner(src)
+	var digest string
 	for sc.Scan() {
-		fields := strings.Fields(strings.TrimSpace(sc.Text()))
-		if len(fields) >= 2 {
-			fileCol := strings.TrimPrefix(fields[len(fields)-1], "*")
-			if fileCol == targetName && len(fields[0]) == 64 {
-				return strings.ToLower(fields[0]), nil
-			}
+		fields := strings.Fields(sc.Text())
+		if len(fields) < 2 || strings.TrimPrefix(fields[len(fields)-1], "*") != targetName {
+			continue
 		}
+		if _, err := hex.DecodeString(fields[0]); err != nil || len(fields) != 2 || len(fields[0]) != sha256.Size*2 || digest != "" {
+			return "", fmt.Errorf("invalid or duplicate checksum for %s", targetName)
+		}
+		digest = strings.ToLower(fields[0])
 	}
 	if err := sc.Err(); err != nil {
 		return "", err
+	}
+	if src.N == 0 {
+		return "", errors.New("checksum manifest too large")
+	}
+	if digest != "" {
+		return digest, nil
 	}
 	return "", fmt.Errorf("checksum for %s not found in SHA256SUMS.txt", targetName)
 }
@@ -283,8 +303,8 @@ func VerifyAndDownload(ctx context.Context, info *ReleaseInfo, destDir string, c
 	if info == nil || info.AssetURL == "" {
 		return "", errors.New("no downloadable binary asset found for your platform")
 	}
-	if info.SHA256 == "" {
-		return "", errors.New("refusing unverified update: SHA-256 checksum is missing from release")
+	if _, err := hex.DecodeString(info.SHA256); err != nil || len(info.SHA256) != sha256.Size*2 {
+		return "", errors.New("refusing unverified update: SHA-256 checksum is missing or invalid")
 	}
 	if client == nil {
 		client = &http.Client{Timeout: 5 * time.Minute}
@@ -298,10 +318,10 @@ func VerifyAndDownload(ctx context.Context, info *ReleaseInfo, destDir string, c
 	if assetName == "" {
 		assetName = PlatformArtifactName()
 	}
+	if assetName != PlatformArtifactName() || info.AssetSize < 0 || info.AssetSize > maxAssetBytes {
+		return "", errors.New("invalid release asset name or size")
+	}
 	targetFile := filepath.Join(destDir, assetName)
-	tmpFile := targetFile + ".downloading"
-	_ = os.Remove(tmpFile)
-
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, info.AssetURL, nil)
 	if err != nil {
 		return "", err
@@ -323,11 +343,17 @@ func VerifyAndDownload(ctx context.Context, info *ReleaseInfo, destDir string, c
 		totalBytes = info.AssetSize
 	}
 
-	f, err := os.OpenFile(tmpFile, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if totalBytes > maxAssetBytes || (info.AssetSize > 0 && totalBytes != info.AssetSize) {
+		return "", errors.New("release asset size mismatch")
+	}
+	f, err := os.CreateTemp(destDir, ".resolv-*.downloading")
 	if err != nil {
 		return "", err
 	}
 
+	tmpFile := f.Name()
+	defer os.Remove(tmpFile)
+	defer f.Close()
 	hasher := sha256.New()
 	writer := io.MultiWriter(f, hasher)
 	buf := make([]byte, 64*1024)
@@ -337,9 +363,10 @@ func VerifyAndDownload(ctx context.Context, info *ReleaseInfo, destDir string, c
 	for {
 		n, rErr := resp.Body.Read(buf)
 		if n > 0 {
+			if downloaded+int64(n) > maxAssetBytes || (totalBytes > 0 && downloaded+int64(n) > totalBytes) {
+				return "", errors.New("download exceeded expected size")
+			}
 			if _, wErr := writer.Write(buf[:n]); wErr != nil {
-				_ = f.Close()
-				_ = os.Remove(tmpFile)
 				return "", wErr
 			}
 			downloaded += int64(n)
@@ -362,13 +389,17 @@ func VerifyAndDownload(ctx context.Context, info *ReleaseInfo, destDir string, c
 			if rErr == io.EOF {
 				break
 			}
-			_ = f.Close()
-			_ = os.Remove(tmpFile)
+
 			return "", rErr
 		}
 	}
+	if downloaded == 0 || (totalBytes > 0 && downloaded != totalBytes) {
+		return "", errors.New("incomplete download")
+	}
+	if err := f.Sync(); err != nil {
+		return "", err
+	}
 	if err := f.Close(); err != nil {
-		_ = os.Remove(tmpFile)
 		return "", err
 	}
 
@@ -384,13 +415,14 @@ func VerifyAndDownload(ctx context.Context, info *ReleaseInfo, destDir string, c
 
 	computed := hex.EncodeToString(hasher.Sum(nil))
 	if !strings.EqualFold(computed, info.SHA256) {
-		_ = os.Remove(tmpFile)
+
 		return "", fmt.Errorf("SHA-256 verification failed: expected %s, got %s", info.SHA256, computed)
 	}
 
-	_ = os.Remove(targetFile)
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if err := os.Rename(tmpFile, targetFile); err != nil {
-		_ = os.Remove(tmpFile)
 		return "", err
 	}
 	return targetFile, nil
@@ -426,6 +458,9 @@ func DownloadAndApplyUpdate(ctx context.Context, info *ReleaseInfo, progressCb f
 		})
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return hotSwapAndRelaunch(verifiedPath, targetPath)
 }
 

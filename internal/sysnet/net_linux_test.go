@@ -140,3 +140,10 @@ func TestManualGuideLinux(t *testing.T) {
 		t.Fatalf("expected resolvectl command when Connection is empty, got %q", resolvedGuide.Command)
 	}
 }
+
+func TestIgnoreBrokenDefaultRoute(t *testing.T) {
+	dev, gw := parseIPRouteDefault("default via 192.168.1.1 dev eth0 linkdown\ndefault via 10.0.0.1\ndefault dev tun0")
+	if dev != "tun0" || gw != "" {
+		t.Fatal(dev, gw)
+	}
+}

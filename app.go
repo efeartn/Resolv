@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -22,7 +23,7 @@ import (
 )
 
 const (
-	AppVersion = "1.5.1"
+	AppVersion = "1.5.2"
 	AppRepo    = "efeartn/Resolv"
 	AppRepoURL = "https://github.com/efeartn/Resolv"
 	AppLicense = "GNU General Public License v3.0 or later (GPL-3.0-or-later)"
@@ -81,6 +82,9 @@ type QuickTestResponse struct {
 // App is the Wails v2 backend controller bound to the frontend.
 type App struct {
 	ctx           context.Context
+	stop          context.CancelFunc
+	netMu         sync.Mutex // serializes adapter selection, detection and OS changes
+	selectedID    string
 	mu            sync.Mutex
 	netInfo       *sysnet.Info
 	custom        []dns.Resolver
@@ -108,21 +112,29 @@ func NewApp() *App {
 
 // startup is called by Wails when the application window is ready.
 func (a *App) startup(ctx context.Context) {
-	a.ctx = ctx
+	a.ctx, a.stop = context.WithCancel(ctx)
 }
 
 // shutdown is called by Wails before the application exits.
 func (a *App) shutdown(_ context.Context) {
+	if a.stop != nil {
+		a.stop()
+	}
 	a.CancelBenchmark()
 }
 
 // GetBootstrap detects the active network interface and returns the initial UI state.
 func (a *App) GetBootstrap() (*Bootstrap, error) {
+	a.netMu.Lock()
+	defer a.netMu.Unlock()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
 	if a.netInfo == nil {
-		info, _ := sysnet.Detect(a.baseCtx())
+		info, err := sysnet.Detect(a.baseCtx())
+		if err != nil && !errors.Is(err, sysnet.ErrNoInterface) {
+			info.Warnings = append(info.Warnings, err.Error())
+		}
 		a.netInfo = info
 	}
 	return a.bootstrapLocked(), nil
@@ -131,10 +143,9 @@ func (a *App) GetBootstrap() (*Bootstrap, error) {
 // RefreshNetwork re-detects the OS network interfaces, current DNS and gateway
 // while preserving the user's selected adapter if it is still active.
 func (a *App) RefreshNetwork() (*Bootstrap, error) {
+	a.netMu.Lock()
+	defer a.netMu.Unlock()
 	info, err := sysnet.Detect(a.baseCtx())
-	if info == nil && err != nil {
-		return nil, err
-	}
 	if err != nil && !errors.Is(err, sysnet.ErrNoInterface) {
 		info.Warnings = append(info.Warnings, err.Error())
 	}
@@ -144,14 +155,15 @@ func (a *App) RefreshNetwork() (*Bootstrap, error) {
 	if a.netInfo != nil && a.netInfo.Active != nil {
 		oldID = a.netInfo.Active.ID
 	}
-	if info != nil {
-		preserveSelectedAdapter(info, oldID)
-		if info.Active != nil {
-			newID = info.Active.ID
-		}
+	preserveSelectedAdapter(info, a.selectedID)
+	if info.Active != nil {
+		newID = info.Active.ID
 	}
-	if oldID != newID {
-		a.lastReport = nil
+	if a.selectedID != newID {
+		a.selectedID = ""
+	}
+	if oldID != newID || (a.netInfo != nil && (a.netInfo.Gateway != info.Gateway || a.netInfo.Online != info.Online || !slices.Equal(a.netInfo.SystemDNS, info.SystemDNS))) {
+		a.invalidateReportLocked()
 	}
 	a.netInfo = info
 	return a.bootstrapLocked(), nil
@@ -159,6 +171,8 @@ func (a *App) RefreshNetwork() (*Bootstrap, error) {
 
 // SelectInterface switches the target network interface by its OS identifier.
 func (a *App) SelectInterface(id string) (*Bootstrap, error) {
+	a.netMu.Lock()
+	defer a.netMu.Unlock()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
@@ -167,11 +181,11 @@ func (a *App) SelectInterface(id string) (*Bootstrap, error) {
 	}
 	for i := range a.netInfo.Interfaces {
 		if a.netInfo.Interfaces[i].ID == id {
-			chosen := a.netInfo.Interfaces[i]
-			a.netInfo.Active = &chosen
-			a.netInfo.SystemDNS = append([]string(nil), chosen.DNS...)
-			a.netInfo.Gateway = chosen.Gateway
-			a.lastReport = nil
+			info := *a.netInfo // previously returned snapshots may still be marshalled by Wails
+			preserveSelectedAdapter(&info, id)
+			a.netInfo = &info
+			a.selectedID = id
+			a.invalidateReportLocked()
 			return a.bootstrapLocked(), nil
 		}
 	}
@@ -192,8 +206,15 @@ func (a *App) AddCustomResolver(name, input string) ([]dns.Resolver, error) {
 			return nil, fmt.Errorf("a custom resolver with these endpoints already exists (%s)", existing.Name)
 		}
 	}
-	a.custom = append(a.custom, r)
-	_ = config.SaveCustomResolvers(a.custom)
+	if len(a.custom) >= 128 {
+		return nil, errors.New("custom resolver limit reached (128)")
+	}
+	updated := append(a.custom, r)
+	if err := config.SaveCustomResolvers(updated); err != nil {
+		return nil, err
+	}
+	a.custom = updated
+	a.invalidateReportLocked()
 	return a.resolversLocked(), nil
 }
 
@@ -208,9 +229,24 @@ func (a *App) RemoveCustomResolver(id string) ([]dns.Resolver, error) {
 			out = append(out, r)
 		}
 	}
+	if len(out) == len(a.custom) {
+		return nil, errors.New("custom resolver not found")
+	}
+	if err := config.SaveCustomResolvers(out); err != nil {
+		return nil, err
+	}
 	a.custom = out
-	_ = config.SaveCustomResolvers(a.custom)
+	a.invalidateReportLocked()
 	return a.resolversLocked(), nil
+}
+
+func (a *App) invalidateReportLocked() {
+	a.runSeq++
+	if a.cancelRun != nil {
+		a.cancelRun()
+		a.cancelRun = nil
+	}
+	a.lastReport = nil
 }
 
 // RunBenchmark executes a multi-protocol DNS benchmark across all active resolvers.
@@ -220,8 +256,16 @@ func (a *App) RunBenchmark(opts dns.Options) (*dns.Report, error) {
 		a.cancelRun()
 	}
 	if a.netInfo == nil {
-		info, _ := sysnet.Detect(a.baseCtx())
+		info, err := sysnet.Detect(a.baseCtx())
+		if err != nil {
+			a.mu.Unlock()
+			return nil, err
+		}
 		a.netInfo = info
+	}
+	if !a.netInfo.Online {
+		a.mu.Unlock()
+		return nil, sysnet.ErrNoInterface
 	}
 	resolvers := a.resolversLocked()
 	a.runSeq++
@@ -240,10 +284,16 @@ func (a *App) RunBenchmark(opts dns.Options) (*dns.Report, error) {
 	}()
 
 	report := dns.Run(runCtx, resolvers, opts, AppVersion, func(p dns.Progress) {
-		a.emit("benchmark:progress", p)
+		if runCtx.Err() == nil {
+			a.emit("benchmark:progress", p)
+		}
 	})
 
 	a.mu.Lock()
+	if mySeq != a.runSeq {
+		a.mu.Unlock()
+		return nil, errors.New("benchmark superseded by a newer run or configuration change")
+	}
 	a.lastReport = report
 	var adapterName string
 	var sysDNS []string
@@ -257,7 +307,9 @@ func (a *App) RunBenchmark(opts dns.Options) (*dns.Report, error) {
 
 	if !report.Cancelled {
 		entry := config.BuildHistoryEntry(report, adapterName, sysDNS)
-		_, _ = config.AppendHistory(entry, 25)
+		if _, err := config.AppendHistory(entry, 25); err != nil {
+			a.emit("history:error", err.Error())
+		}
 	}
 
 	return report, nil
@@ -267,14 +319,17 @@ func (a *App) RunBenchmark(opts dns.Options) (*dns.Report, error) {
 func (a *App) CancelBenchmark() {
 	a.mu.Lock()
 	if a.cancelRun != nil {
-		a.cancelRun()
-		a.cancelRun = nil
+		a.cancelRun() // RunBenchmark clears the handle once all workers have stopped.
 	}
 	a.mu.Unlock()
 }
 
 // ApplyResolver applies a resolver's DNS addresses to the active network interface.
 func (a *App) ApplyResolver(resolverID string) (*ActionResult, error) {
+	if !a.netMu.TryLock() {
+		return nil, errors.New("network operation in progress, please retry")
+	}
+	defer a.netMu.Unlock()
 	a.mu.Lock()
 	resolvers := a.resolversLocked()
 	var iface *sysnet.Adapter
@@ -305,6 +360,10 @@ func (a *App) ApplyResolver(resolverID string) (*ActionResult, error) {
 
 // ApplyAddresses applies an explicit slice of DNS server IP addresses to the active interface.
 func (a *App) ApplyAddresses(label string, addresses []string) (*ActionResult, error) {
+	if !a.netMu.TryLock() {
+		return nil, errors.New("network operation in progress, please retry")
+	}
+	defer a.netMu.Unlock()
 	a.mu.Lock()
 	var iface *sysnet.Adapter
 	if a.netInfo != nil && a.netInfo.Active != nil {
@@ -313,31 +372,71 @@ func (a *App) ApplyAddresses(label string, addresses []string) (*ActionResult, e
 	}
 	a.mu.Unlock()
 
+	if len(label) > 512 || strings.ContainsAny(label, "\r\n\x00") {
+		return nil, errors.New("invalid DNS label")
+	}
 	if strings.TrimSpace(label) == "" {
 		label = strings.Join(addresses, ", ")
 	}
 	return a.applyAddresses(iface, label, addresses)
 }
 
-func (a *App) captureActiveBackup(iface *sysnet.Adapter) config.DNSBackup {
-	b := config.DNSBackup{
-		AdapterID:   iface.ID,
-		AdapterName: iface.Name,
-		DNSManual:   iface.DNSManual,
-		Addresses:   append([]string(nil), iface.DNS...),
-		SavedAt:     time.Now().UTC(),
+// Re-read immediately before a privileged change. Interface IDs can be reused
+// after reconnecting or changing VPNs, and the previous DNS may have changed.
+func (a *App) currentTarget(expected *sysnet.Adapter) (*sysnet.Adapter, error) {
+	info, err := sysnet.Detect(a.baseCtx())
+	if err != nil && !errors.Is(err, sysnet.ErrNoInterface) {
+		return nil, err
 	}
-	if b.DNSManual && len(b.Addresses) == 0 {
-		a.mu.Lock()
-		if a.netInfo != nil {
-			b.Addresses = append([]string(nil), a.netInfo.SystemDNS...)
+	preserveSelectedAdapter(info, a.selectedID)
+	if info.Active == nil || info.Active.ID != expected.ID || info.Active.Name != expected.Name ||
+		info.Active.Device != expected.Device || info.Active.MAC != expected.MAC || !info.Online {
+		return nil, errors.New("network adapter changed or disconnected, refresh the network and retry")
+	}
+	if info.Active.DNSReadError {
+		return nil, errors.New("cannot read the adapter's DNS configuration safely")
+	}
+	return info.Active, nil
+}
+
+// Persist before making any changes. A cancelled prompt must leave the previous
+// Undo intact. Other OS failures can be partial, so retain the recovery record.
+func changeWithBackup(iface *sysnet.Adapter, change func() error) (*config.DNSBackup, error) {
+	backup := config.DNSBackup{AdapterID: iface.ID, AdapterName: iface.Name, DNSManual: iface.DNSManual,
+		Addresses: slices.Clone(iface.DNS), SavedAt: time.Now().UTC()}
+	if backup.DNSManual {
+		if _, err := sysnet.ValidateServers(backup.Addresses); err != nil {
+			return nil, fmt.Errorf("cannot back up manual DNS: %w", err)
 		}
-		a.mu.Unlock()
 	}
-	return b
+	all, err := config.LoadDNSBackups()
+	if err != nil {
+		return nil, fmt.Errorf("cannot read DNS backups: %w", err)
+	}
+	if err = config.SaveDNSBackup(backup); err != nil {
+		return nil, fmt.Errorf("cannot save DNS backup: %w", err)
+	}
+	err = change()
+	if errors.Is(err, sysnet.ErrElevationCancelled) || errors.Is(err, sysnet.ErrUnsupported) {
+		var rollback error
+		if old, ok := all[iface.ID]; ok {
+			rollback = config.SaveDNSBackup(old)
+		} else {
+			rollback = config.DeleteDNSBackup(iface.ID)
+		}
+		if rollback != nil {
+			return &backup, fmt.Errorf("could not recover the previous Undo record: %w", rollback)
+		}
+		return nil, err
+	}
+	return &backup, err
 }
 
 func (a *App) applyAddresses(iface *sysnet.Adapter, label string, addrs []string) (*ActionResult, error) {
+	addrs, err := sysnet.ValidateServers(addrs)
+	if err != nil {
+		return nil, err
+	}
 	manual := sysnet.Manual(iface, addrs)
 	if iface == nil {
 		return &ActionResult{
@@ -349,8 +448,11 @@ func (a *App) applyAddresses(iface *sysnet.Adapter, label string, addrs []string
 		}, nil
 	}
 
-	backup := a.captureActiveBackup(iface)
-	err := sysnet.ApplyDNS(a.baseCtx(), iface, addrs)
+	iface, err = a.currentTarget(iface)
+	if err != nil {
+		return nil, err
+	}
+	backup, err := changeWithBackup(iface, func() error { return sysnet.ApplyDNS(a.baseCtx(), iface, addrs) })
 	if err != nil {
 		cancelled := errors.Is(err, sysnet.ErrElevationCancelled)
 		msg := fmt.Sprintf("Could not apply %s automatically (%v). You can copy the addresses below and apply them manually.", label, err)
@@ -360,6 +462,7 @@ func (a *App) applyAddresses(iface *sysnet.Adapter, label string, addrs []string
 		return &ActionResult{
 			Success:     false,
 			Message:     msg,
+			Backup:      backup,
 			NeedsManual: true,
 			Cancelled:   cancelled,
 			Addresses:   addrs,
@@ -367,24 +470,27 @@ func (a *App) applyAddresses(iface *sysnet.Adapter, label string, addrs []string
 		}, nil
 	}
 
-	_ = config.SaveDNSBackup(backup)
 	info := a.refreshAfterChange()
 	a.mu.Lock()
 	resolvers := a.resolversLocked()
 	a.mu.Unlock()
 	return &ActionResult{
 		Success:   true,
-		Message:   fmt.Sprintf("Applied %s (%s) to %s and flushed DNS cache.", label, strings.Join(addrs, ", "), iface.Name),
+		Message:   fmt.Sprintf("Applied %s (%s) to %s.", label, strings.Join(addrs, ", "), iface.Name),
 		Addresses: addrs,
 		Manual:    manual,
 		Network:   info,
-		Backup:    &backup,
+		Backup:    backup,
 		Resolvers: resolvers,
 	}, nil
 }
 
 // ResetDNS restores automatic (DHCP) DNS settings on the active interface.
 func (a *App) ResetDNS() (*ActionResult, error) {
+	if !a.netMu.TryLock() {
+		return nil, errors.New("network operation in progress, please retry")
+	}
+	defer a.netMu.Unlock()
 	a.mu.Lock()
 	var iface *sysnet.Adapter
 	if a.netInfo != nil && a.netInfo.Active != nil {
@@ -400,8 +506,12 @@ func (a *App) ResetDNS() (*ActionResult, error) {
 		}, nil
 	}
 
-	backup := a.captureActiveBackup(iface)
-	if err := sysnet.ResetDNS(a.baseCtx(), iface); err != nil {
+	iface, err := a.currentTarget(iface)
+	if err != nil {
+		return nil, err
+	}
+	backup, err := changeWithBackup(iface, func() error { return sysnet.ResetDNS(a.baseCtx(), iface) })
+	if err != nil {
 		cancelled := errors.Is(err, sysnet.ErrElevationCancelled)
 		msg := fmt.Sprintf("Could not reset DNS to DHCP (%v).", err)
 		if cancelled {
@@ -410,26 +520,30 @@ func (a *App) ResetDNS() (*ActionResult, error) {
 		return &ActionResult{
 			Success:   false,
 			Message:   msg,
+			Backup:    backup,
 			Cancelled: cancelled,
 		}, nil
 	}
 
-	_ = config.SaveDNSBackup(backup)
 	info := a.refreshAfterChange()
 	a.mu.Lock()
 	resolvers := a.resolversLocked()
 	a.mu.Unlock()
 	return &ActionResult{
 		Success:   true,
-		Message:   fmt.Sprintf("Reset %s to automatic (DHCP) DNS and flushed resolver cache.", iface.Name),
+		Message:   fmt.Sprintf("Reset %s to automatic (DHCP) DNS.", iface.Name),
 		Network:   info,
-		Backup:    &backup,
+		Backup:    backup,
 		Resolvers: resolvers,
 	}, nil
 }
 
 // RestorePreviousDNS restores the prior static or DHCP DNS settings recorded before the last switch.
 func (a *App) RestorePreviousDNS() (*ActionResult, error) {
+	if !a.netMu.TryLock() {
+		return nil, errors.New("network operation in progress, please retry")
+	}
+	defer a.netMu.Unlock()
 	a.mu.Lock()
 	var iface *sysnet.Adapter
 	if a.netInfo != nil && a.netInfo.Active != nil {
@@ -460,14 +574,21 @@ func (a *App) RestorePreviousDNS() (*ActionResult, error) {
 		}, nil
 	}
 
+	if backup.AdapterID != iface.ID || backup.AdapterName != iface.Name || (backup.DNSManual && len(backup.Addresses) == 0) {
+		return nil, errors.New("invalid DNS backup or adapter identity changed")
+	}
+	iface, err = a.currentTarget(iface)
+	if err != nil {
+		return nil, err
+	}
 	var opErr error
 	var actionMsg string
 	if backup.DNSManual && len(backup.Addresses) > 0 {
 		opErr = sysnet.ApplyDNS(a.baseCtx(), iface, backup.Addresses)
-		actionMsg = fmt.Sprintf("Restored previous static DNS (%s) on %s and flushed DNS cache.", strings.Join(backup.Addresses, ", "), iface.Name)
+		actionMsg = fmt.Sprintf("Restored previous static DNS (%s) on %s.", strings.Join(backup.Addresses, ", "), iface.Name)
 	} else {
 		opErr = sysnet.ResetDNS(a.baseCtx(), iface)
-		actionMsg = fmt.Sprintf("Restored %s to previous automatic (DHCP) DNS and flushed resolver cache.", iface.Name)
+		actionMsg = fmt.Sprintf("Restored %s to previous automatic (DHCP) DNS.", iface.Name)
 	}
 
 	if opErr != nil {
@@ -480,7 +601,7 @@ func (a *App) RestorePreviousDNS() (*ActionResult, error) {
 		return &ActionResult{
 			Success:     false,
 			Message:     msg,
-			NeedsManual: len(backup.Addresses) > 0,
+			NeedsManual: backup.DNSManual && len(backup.Addresses) > 0,
 			Cancelled:   cancelled,
 			Addresses:   backup.Addresses,
 			Manual:      manual,
@@ -488,7 +609,11 @@ func (a *App) RestorePreviousDNS() (*ActionResult, error) {
 		}, nil
 	}
 
-	_ = config.DeleteDNSBackup(iface.ID)
+	var remaining *config.DNSBackup
+	if err := config.DeleteDNSBackup(iface.ID); err != nil {
+		remaining = &backup
+		actionMsg += " Could not remove the saved backup: " + err.Error()
+	}
 	info := a.refreshAfterChange()
 	a.mu.Lock()
 	resolvers := a.resolversLocked()
@@ -498,13 +623,17 @@ func (a *App) RestorePreviousDNS() (*ActionResult, error) {
 		Message:   actionMsg,
 		Addresses: backup.Addresses,
 		Network:   info,
-		Backup:    nil,
+		Backup:    remaining,
 		Resolvers: resolvers,
 	}, nil
 }
 
 // FlushCache flushes the OS DNS resolver cache.
 func (a *App) FlushCache() (*ActionResult, error) {
+	if !a.netMu.TryLock() {
+		return nil, errors.New("network operation in progress, please retry")
+	}
+	defer a.netMu.Unlock()
 	if err := sysnet.FlushCache(a.baseCtx()); err != nil {
 		return &ActionResult{
 			Success:   false,
@@ -572,39 +701,29 @@ func (a *App) SaveReport(format string) (string, error) {
 }
 
 func preserveSelectedAdapter(info *sysnet.Info, prevID string) {
-	if info == nil || prevID == "" {
+	if info == nil || prevID == "" || (info.Active != nil && info.Active.ID == prevID) {
 		return
 	}
 	for i := range info.Interfaces {
 		if info.Interfaces[i].ID == prevID {
 			chosen := info.Interfaces[i]
 			info.Active = &chosen
-			if len(chosen.DNS) > 0 {
-				info.SystemDNS = append([]string(nil), chosen.DNS...)
-			}
-			if chosen.Gateway != "" {
-				info.Gateway = chosen.Gateway
-			}
+			info.SystemDNS = slices.Clone(chosen.DNS)
+			info.Gateway = chosen.Gateway
+			info.Online = chosen.Online()
 			return
 		}
 	}
 }
 
 func (a *App) refreshAfterChange() *sysnet.Info {
-	a.mu.Lock()
-	prevID := ""
-	if a.netInfo != nil && a.netInfo.Active != nil {
-		prevID = a.netInfo.Active.ID
-	}
-	prevInfo := a.netInfo
-	a.mu.Unlock()
-
 	info, err := sysnet.Detect(a.baseCtx())
-	if err != nil || info == nil {
-		return prevInfo
+	if err != nil && !errors.Is(err, sysnet.ErrNoInterface) {
+		info.Warnings = append(info.Warnings, err.Error())
 	}
-	preserveSelectedAdapter(info, prevID)
+	preserveSelectedAdapter(info, a.selectedID)
 	a.mu.Lock()
+	a.invalidateReportLocked()
 	a.netInfo = info
 	a.mu.Unlock()
 	return info
@@ -615,7 +734,7 @@ func (a *App) bootstrapLocked() *Bootstrap {
 	var lastBackup *config.DNSBackup
 	if a.netInfo != nil && a.netInfo.Active != nil {
 		if backups, err := config.LoadDNSBackups(); err == nil {
-			if b, ok := backups[a.netInfo.Active.ID]; ok {
+			if b, ok := backups[a.netInfo.Active.ID]; ok && b.AdapterName == a.netInfo.Active.Name && b.AdapterID == a.netInfo.Active.ID {
 				cp := b
 				lastBackup = &cp
 			}
@@ -637,29 +756,19 @@ func (a *App) bootstrapLocked() *Bootstrap {
 
 // QuickVerifyCurrentDNS runs a fast live latency probe against the active OS DNS.
 func (a *App) QuickVerifyCurrentDNS() (*VerifyResult, error) {
-	a.mu.Lock()
-	prevID := ""
-	if a.netInfo != nil && a.netInfo.Active != nil {
-		prevID = a.netInfo.Active.ID
-	}
-	a.mu.Unlock()
-
+	a.netMu.Lock()
+	defer a.netMu.Unlock()
 	info, err := sysnet.Detect(a.baseCtx())
+	if err != nil && !errors.Is(err, sysnet.ErrNoInterface) {
+		return nil, err
+	}
+	preserveSelectedAdapter(info, a.selectedID)
 	a.mu.Lock()
-	if err == nil && info != nil {
-		preserveSelectedAdapter(info, prevID)
-		a.netInfo = info
+	if info.Active == nil || (a.netInfo != nil && a.netInfo.Active != nil && info.Active.ID != a.netInfo.Active.ID) {
+		a.mu.Unlock()
+		return nil, errors.New("active adapter changed or disconnected, refresh the network")
 	}
-	var sysAddrs []string
-	if a.netInfo != nil {
-		if len(a.netInfo.SystemDNS) > 0 {
-			sysAddrs = append([]string(nil), a.netInfo.SystemDNS...)
-		} else if a.netInfo.Active != nil && len(a.netInfo.Active.DNS) > 0 {
-			sysAddrs = append([]string(nil), a.netInfo.Active.DNS...)
-		} else if a.netInfo.Gateway != "" {
-			sysAddrs = []string{a.netInfo.Gateway}
-		}
-	}
+	sysAddrs := systemAddresses(info)
 	var prevAvg float64
 	if a.lastReport != nil {
 		for _, r := range a.lastReport.Results {
@@ -698,7 +807,7 @@ func (a *App) QuickVerifyCurrentDNS() (*VerifyResult, error) {
 			ResolverName: sysRes.Description,
 			Addresses:    sysAddrs,
 			LossPct:      res.Overall.Loss,
-			Message:      fmt.Sprintf("Verification failed for %s (100%% loss).", strings.Join(sysAddrs, ", ")),
+			Message:      fmt.Sprintf("No valid DNS replies from %s.", strings.Join(sysAddrs, ", ")),
 		}, nil
 	}
 
@@ -721,8 +830,14 @@ func (a *App) QuickVerifyCurrentDNS() (*VerifyResult, error) {
 		nameLabel = strings.TrimSuffix(strings.TrimPrefix(sysRes.Description, "Currently using "), ".")
 	}
 	vr.ResolverName = nameLabel
-	vr.Message = fmt.Sprintf("Verified %s: %.1f ms avg (cached %.1f ms · uncached %.1f ms · %.0f%% loss)",
-		nameLabel, vr.AvgMs, vr.CachedAvgMs, vr.UncachedAvgMs, vr.LossPct)
+	detail := func(st dns.Stats) string {
+		if !st.Valid() {
+			return "—"
+		}
+		return fmt.Sprintf("%.1f ms", st.Avg)
+	}
+	vr.Message = fmt.Sprintf("Verified %s: %.1f ms avg (cached %s · uncached %s · %.0f%% loss)",
+		nameLabel, vr.AvgMs, detail(res.Cached), detail(res.Uncached), vr.LossPct)
 	return vr, nil
 }
 
@@ -732,7 +847,12 @@ func (a *App) QuickTestResolver(resolverID string, opts dns.Options) (*QuickTest
 	opts.Normalize()
 	a.mu.Lock()
 	resolvers := a.resolversLocked()
+	seq := a.runSeq
+	busy := a.cancelRun != nil
 	a.mu.Unlock()
+	if busy {
+		return nil, errors.New("benchmark in progress")
+	}
 
 	var target *dns.Resolver
 	for i := range resolvers {
@@ -749,10 +869,21 @@ func (a *App) QuickTestResolver(resolverID string, opts dns.Options) (*QuickTest
 	qctx, cancel := context.WithTimeout(a.baseCtx(), 8*time.Second)
 	defer cancel()
 	res := dns.QuickTestResolver(qctx, *target, opts)
+	if qctx.Err() != nil {
+		return nil, fmt.Errorf("retest interrupted: %w", qctx.Err())
+	}
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.runSeq != seq || a.cancelRun != nil {
+		return nil, errors.New("resolver list or benchmark changed during retest")
+	}
 	if a.lastReport == nil {
+		opts.Queries = 2
+		opts.CheckIntegrity = false
+		opts.Workers = 4
+		opts.StaggerMs = 0
+		opts.TimeoutMs = min(opts.TimeoutMs, 2500)
 		resolversNow := a.resolversLocked()
 		baseResults := make([]*dns.ServerResult, 0, len(resolversNow))
 		replaced := false
@@ -783,16 +914,24 @@ func (a *App) QuickTestResolver(resolverID string, opts dns.Options) (*QuickTest
 			Network:    dns.NetworkIntegrity{Checked: false},
 		}
 	} else {
+		// Ranking writes each row's Rank. Keep snapshots already returned to Wails immutable.
+		cp := *a.lastReport
+		cp.Results = make([]*dns.ServerResult, len(a.lastReport.Results))
+		for i, row := range a.lastReport.Results {
+			copyRow := *row
+			cp.Results[i] = &copyRow
+		}
+		a.lastReport = &cp
 		replaced := false
 		for i, prev := range a.lastReport.Results {
 			if prev != nil && prev.Resolver.ID == resolverID {
-				if res.DNSSEC == "unknown" && prev.DNSSEC != "" && prev.DNSSEC != "unknown" {
+				if res.Overall.Valid() && res.DNSSEC == "unknown" && prev.DNSSEC != "" && prev.DNSSEC != "unknown" {
 					res.DNSSEC = prev.DNSSEC
 				}
-				if !res.Filtering.Checked && prev.Filtering.Checked {
+				if res.Overall.Valid() && !res.Filtering.Checked && prev.Filtering.Checked {
 					res.Filtering = prev.Filtering
 				}
-				if res.Hijack.Status == dns.HijackUnknown && prev.Hijack.Status != dns.HijackUnknown {
+				if res.Overall.Valid() && res.Hijack.Status == dns.HijackUnknown && prev.Hijack.Status != dns.HijackUnknown {
 					res.Hijack = prev.Hijack
 				}
 				a.lastReport.Results[i] = res
@@ -810,6 +949,9 @@ func (a *App) QuickTestResolver(resolverID string, opts dns.Options) (*QuickTest
 
 // LookupDomain runs a live dig-style DNS query across selected resolvers.
 func (a *App) LookupDomain(req dns.LookupRequest) (*dns.LookupResponse, error) {
+	if len(req.ResolverIDs) > 256 {
+		return nil, errors.New("too many resolver IDs")
+	}
 	a.mu.Lock()
 	allResolvers := a.resolversLocked()
 	var topReportIDs []string
@@ -836,12 +978,12 @@ func (a *App) LookupDomain(req dns.LookupRequest) (*dns.LookupResponse, error) {
 		targets = allResolvers
 	case len(req.ResolverIDs) == 1 && req.ResolverIDs[0] == "system":
 		for _, r := range allResolvers {
-			if r.Source == dns.SourceSystem || r.Source == dns.SourceGateway {
+			if r.Source == dns.SourceSystem {
 				targets = append(targets, r)
 			}
 		}
-		if len(targets) == 0 && len(allResolvers) > 0 {
-			targets = allResolvers[:min(3, len(allResolvers))]
+		if len(targets) == 0 {
+			return nil, errors.New("no system DNS detected for this adapter")
 		}
 	case len(req.ResolverIDs) == 0 || (len(req.ResolverIDs) == 1 && req.ResolverIDs[0] == "key"):
 		seen := map[string]bool{}
@@ -898,12 +1040,12 @@ func (a *App) GetSettings() (*config.Settings, error) {
 // SaveSettings validates and atomically persists application settings.
 func (a *App) SaveSettings(s config.Settings) (*config.Settings, error) {
 	s.Normalize()
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	if err := config.SaveSettings(&s); err != nil {
 		return nil, err
 	}
-	a.mu.Lock()
 	a.settings = s
-	a.mu.Unlock()
 	cp := s
 	return &cp, nil
 }
@@ -995,6 +1137,13 @@ func (a *App) DownloadAndApplyUpdate() (*ActionResult, error) {
 	}, nil
 }
 
+func systemAddresses(info *sysnet.Info) []string {
+	if info.Active == nil || !info.Active.IPv6Only() {
+		return info.SystemDNS
+	}
+	return slices.DeleteFunc(slices.Clone(info.SystemDNS), func(addr string) bool { return !strings.Contains(addr, ":") })
+}
+
 // resolversLocked builds the ordered resolver list:
 //  1. Current System DNS (auto-detected)
 //  2. Local Router / Gateway DNS (auto-detected, if distinct from system DNS)
@@ -1006,7 +1155,7 @@ func (a *App) resolversLocked() []dns.Resolver {
 	var sysAddrs []string
 	var gwAddr string
 	if a.netInfo != nil {
-		sysAddrs = a.netInfo.SystemDNS
+		sysAddrs = systemAddresses(a.netInfo)
 		gwAddr = a.netInfo.Gateway
 	}
 
@@ -1027,6 +1176,14 @@ func (a *App) resolversLocked() []dns.Resolver {
 
 	out = append(out, dns.Builtin()...)
 	out = append(out, a.custom...)
+	// Prefer working IPv6 endpoints when this adapter has no routable IPv4.
+	if a.netInfo != nil && a.netInfo.Active != nil && a.netInfo.Active.IPv6Only() {
+		for i := range out {
+			if len(out[i].IPv6) > 0 {
+				out[i].IPv4 = nil
+			}
+		}
+	}
 	return out
 }
 

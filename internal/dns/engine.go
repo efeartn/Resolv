@@ -9,8 +9,7 @@ package dns
 import (
 	"context"
 	"fmt"
-	"net/http"
-	"runtime/debug"
+	"net"
 	"sort"
 	"strings"
 	"sync"
@@ -71,11 +70,12 @@ func (o *Options) Normalize() {
 	if o.StaggerMs < 0 {
 		o.StaggerMs = d.StaggerMs
 	}
+	o.StaggerMs = min(o.StaggerMs, 1000)
 	var cleanDomains []string
 	seenDom := map[string]bool{}
 	for _, raw := range o.CachedDomains {
 		dom := strings.ToLower(strings.Trim(strings.TrimSpace(raw), "."))
-		if dom == "" || strings.ContainsAny(dom, " \t\r\n/") {
+		if !validDomain(dom) {
 			continue
 		}
 		if !seenDom[dom] {
@@ -91,7 +91,7 @@ func (o *Options) Normalize() {
 	}
 	o.CachedDomains = cleanDomains
 	o.UncachedBase = strings.Trim(strings.TrimSpace(o.UncachedBase), ".")
-	if o.UncachedBase == "" {
+	if len(o.UncachedBase) > 253-37 || !validDomain(o.UncachedBase) {
 		o.UncachedBase = d.UncachedBase
 	}
 	var protos []string
@@ -155,15 +155,15 @@ type Recommendation struct {
 
 // Report is the full result of a benchmark run.
 type Report struct {
-	Version        string          `json:"version"`
-	StartedAt      time.Time       `json:"startedAt"`
-	FinishedAt     time.Time       `json:"finishedAt"`
-	DurationMs     int64           `json:"durationMs"`
-	Options        Options         `json:"options"`
-	Results        []*ServerResult `json:"results"`
-	Recommendation *Recommendation `json:"recommendation,omitempty"`
+	Version        string           `json:"version"`
+	StartedAt      time.Time        `json:"startedAt"`
+	FinishedAt     time.Time        `json:"finishedAt"`
+	DurationMs     int64            `json:"durationMs"`
+	Options        Options          `json:"options"`
+	Results        []*ServerResult  `json:"results"`
+	Recommendation *Recommendation  `json:"recommendation,omitempty"`
 	Network        NetworkIntegrity `json:"network"`
-	Cancelled      bool            `json:"cancelled"`
+	Cancelled      bool             `json:"cancelled"`
 }
 
 // Progress is emitted while a benchmark runs.
@@ -201,7 +201,6 @@ type sampleSet struct {
 type serverState struct {
 	resolver Resolver
 	queriers map[Protocol]querier
-	errs     map[Protocol]string
 	mu       sync.Mutex
 	samples  map[Protocol]*sampleSet
 }
@@ -217,11 +216,8 @@ func Run(ctx context.Context, resolvers []Resolver, opts Options, version string
 	timeout := opts.timeout()
 
 	dohTransport := newDoHTransport(timeout)
-	defer func() {
-		dohTransport.CloseIdleConnections()
-		debug.FreeOSMemory()
-	}()
-	dohClient := &http.Client{Transport: dohTransport, Timeout: timeout}
+	defer dohTransport.CloseIdleConnections()
+	dohClient := dohClientFor(dohTransport, timeout)
 	udpClient := &mdns.Client{Net: "udp", Timeout: timeout, UDPSize: 1232}
 
 	// Build per-server queriers.
@@ -230,7 +226,6 @@ func Run(ctx context.Context, resolvers []Resolver, opts Options, version string
 		st := &serverState{
 			resolver: r,
 			queriers: map[Protocol]querier{},
-			errs:     map[Protocol]string{},
 			samples:  map[Protocol]*sampleSet{},
 		}
 		for _, ps := range opts.Protocols {
@@ -276,11 +271,15 @@ func Run(ctx context.Context, resolvers []Resolver, opts Options, version string
 
 	rank(results)
 	report.Results = results
-	report.Recommendation = recommend(results)
 	report.Cancelled = ctx.Err() != nil
+	if !report.Cancelled && !report.Network.Intercepted {
+		report.Recommendation = recommend(results)
+	}
 	report.FinishedAt = time.Now()
 	report.DurationMs = report.FinishedAt.Sub(report.StartedAt).Milliseconds()
-	progress(Progress{Phase: "done", Done: 1, Total: 1, Message: "Benchmark complete"})
+	if !report.Cancelled {
+		progress(Progress{Phase: "done", Done: 1, Total: 1, Message: "Benchmark complete"})
+	}
 	return report
 }
 
@@ -355,8 +354,9 @@ func runJobs(ctx context.Context, servers []*serverState, jobs []job, opts Optio
 		return
 	}
 	var done int64
-	var lastSnapshotMs atomic.Int64
-	lastSnapshotMs.Store(time.Now().UnixMilli())
+	var progressMu sync.Mutex
+	lastUpdate := time.Now()
+	lastSnapshot := lastUpdate
 	progress(Progress{
 		Phase:   "benchmark",
 		Done:    0,
@@ -390,10 +390,17 @@ func runJobs(ctx context.Context, servers []*serverState, jobs []job, opts Optio
 			switch {
 			case err != nil:
 				failure = classifyError(err)
-			case r.Rcode != mdns.RcodeSuccess && r.Rcode != mdns.RcodeNameError:
+			case r == nil:
+				failure = "empty response"
+			case j.kind == kindCached && r.Rcode == mdns.RcodeSuccess && len(aRecords(r)) == 0:
+				failure = "no answer"
+			case r.Rcode != mdns.RcodeSuccess && !(j.kind == kindUncached && r.Rcode == mdns.RcodeNameError):
 				failure = strings.ToLower(mdns.RcodeToString[r.Rcode])
+				if failure == "" {
+					failure = fmt.Sprintf("rcode-%d", r.Rcode)
+				}
 			}
-			if ctx.Err() != nil && err != nil {
+			if ctx.Err() != nil && (err != nil || r == nil) {
 				continue // cancelled: don't record as loss
 			}
 
@@ -418,12 +425,19 @@ func runJobs(ctx context.Context, servers []*serverState, jobs []job, opts Optio
 			}
 			s.mu.Unlock()
 
-			n := atomic.AddInt64(&done, 1)
+			progressMu.Lock()
+			done++
+			n := done
+			now := time.Now()
+			if int(n) != total && now.Sub(lastUpdate) < 60*time.Millisecond {
+				progressMu.Unlock()
+				continue
+			}
+			lastUpdate = now
 			var partial []*ServerResult
-			nowMs := time.Now().UnixMilli()
-			prevMs := lastSnapshotMs.Load()
-			if int(n) == total || (nowMs-prevMs >= 260 && lastSnapshotMs.CompareAndSwap(prevMs, nowMs)) {
+			if int(n) == total || now.Sub(lastSnapshot) >= 260*time.Millisecond {
 				partial = snapshotResults(servers, true)
+				lastSnapshot = now
 			}
 			progress(Progress{
 				Phase:   "benchmark",
@@ -432,6 +446,7 @@ func runJobs(ctx context.Context, servers []*serverState, jobs []job, opts Optio
 				Message: fmt.Sprintf("Querying %s over %s", s.resolver.Name, strings.ToUpper(string(j.proto))),
 				Partial: partial,
 			})
+			progressMu.Unlock()
 		}
 	}
 
@@ -527,7 +542,7 @@ func (s *serverState) summarise(pendingAllowed bool) *ServerResult {
 		res.Status = "skipped"
 		return res
 	}
-	if pendingAllowed && totalSent == 0 {
+	if totalSent == 0 {
 		res.Status = "pending"
 		return res
 	}
@@ -548,9 +563,9 @@ func (s *serverState) summarise(pendingAllowed bool) *ServerResult {
 			res.Status = "failed"
 		}
 		for _, p := range []Protocol{ProtoUDP, ProtoDoH, ProtoDoT, ProtoTCP} {
-			if pr, ok := res.Protocols[p]; ok {
+			if pr, ok := res.Protocols[p]; ok && pr.Combined.Sent > 0 {
 				res.Primary = p
-				res.Overall = pr.Combined
+				res.Overall, res.Cached, res.Uncached = pr.Combined, pr.Cached, pr.Uncached
 				break
 			}
 		}
@@ -571,9 +586,9 @@ func (s *serverState) summarise(pendingAllowed bool) *ServerResult {
 func endpointLabel(r Resolver, p Protocol) string {
 	switch p {
 	case ProtoUDP, ProtoTCP:
-		return r.PrimaryAddr() + ":53"
+		return net.JoinHostPort(r.PrimaryAddr(), "53")
 	case ProtoDoT:
-		return r.DoT + ":853"
+		return net.JoinHostPort(r.DoT, "853")
 	case ProtoDoH:
 		return r.DoH
 	}
@@ -583,7 +598,7 @@ func endpointLabel(r Resolver, p Protocol) string {
 func dominantFailure(f map[string]int) string {
 	best, n := "no response", 0
 	for k, v := range f {
-		if v > n {
+		if v > n || (v == n && k < best) {
 			best, n = k, v
 		}
 	}
@@ -613,10 +628,14 @@ func recommend(results []*ServerResult) *Recommendation {
 		if r.Status != "ok" && r.Status != "degraded" {
 			continue
 		}
+		// Switching configures plain DNS. Encrypted-only success cannot validate that path.
+		if r.Primary != ProtoUDP || !r.Cached.Valid() || !r.Uncached.Valid() || r.Hijack.Status == HijackDetected {
+			continue
+		}
 		if current == nil && r.Resolver.Source == SourceSystem {
 			current = r
 		}
-		if best == nil && r.Resolver.Applicable() &&
+		if best == nil && r.Status == "ok" && r.Resolver.Applicable() &&
 			(r.Resolver.Source == SourceBuiltin || r.Resolver.Source == SourceCustom) &&
 			r.Resolver.Category != CategoryFamily {
 			best = r
@@ -627,7 +646,7 @@ func recommend(results []*ServerResult) *Recommendation {
 	}
 	rec := &Recommendation{ResolverID: best.Resolver.ID, Name: best.Resolver.Name, AvgMs: best.Overall.Avg}
 
-	alreadyUsing := current != nil && sameAddress(current.Resolver, best.Resolver)
+	alreadyUsing := current != nil && current.Resolver.PrimaryAddr() == best.Resolver.PrimaryAddr()
 	if current != nil {
 		rec.CurrentAvgMs = current.Overall.Avg
 	}
@@ -675,6 +694,15 @@ func RefreshReportRanking(r *Report) {
 		return
 	}
 	rank(r.Results)
+	r.Recommendation = nil
+	if r.Cancelled || r.Network.Intercepted {
+		return
+	}
+	for _, row := range r.Results {
+		if row.Status == "pending" {
+			return
+		}
+	}
 	r.Recommendation = recommend(r.Results)
 }
 
@@ -685,17 +713,13 @@ func runSingleQuick(ctx context.Context, r Resolver, opts Options, protos []Prot
 	}
 
 	dohTransport := newDoHTransport(timeout)
-	defer func() {
-		dohTransport.CloseIdleConnections()
-		debug.FreeOSMemory()
-	}()
-	dohClient := &http.Client{Transport: dohTransport, Timeout: timeout}
+	defer dohTransport.CloseIdleConnections()
+	dohClient := dohClientFor(dohTransport, timeout)
 	udpClient := &mdns.Client{Net: "udp", Timeout: timeout, UDPSize: 1232}
 
 	st := &serverState{
 		resolver: r,
 		queriers: map[Protocol]querier{},
-		errs:     map[Protocol]string{},
 		samples:  map[Protocol]*sampleSet{},
 	}
 	var protoStrings []string
@@ -721,6 +745,7 @@ func runSingleQuick(ctx context.Context, r Resolver, opts Options, protos []Prot
 
 	quickOpts := opts
 	quickOpts.Queries = 2
+	quickOpts.TimeoutMs = int(timeout.Milliseconds())
 	quickOpts.Workers = 4
 	quickOpts.StaggerMs = 0
 	quickOpts.Protocols = protoStrings

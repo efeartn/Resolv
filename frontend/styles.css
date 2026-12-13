@@ -18,7 +18,7 @@
 
   --text-primary: #eef1f7;
   --text-secondary: #98a2b8;
-  --text-muted: #5d667b;
+  --text-muted: #8793a9;
   --text-divider: #2d3446;
 
   --emerald: #10b981;
@@ -1445,4 +1445,20 @@ body.has-compare-dock main {
 
 @media (min-width: 1280px) {
   .xl\:inline { display: inline; }
+}
+
+
+/* Keyboard and small-window navigation */
+body.has-dialog { overflow: hidden; }
+.modal-dialog { min-width: 0; overflow: auto; overscroll-behavior: contain; }
+.modal-dialog > * { min-width: 0; }
+.modal-header { flex-shrink: 0; }
+.modal-dialog :is(pre, p, .endpoint-chip), #exportStatusHint { overflow-wrap: anywhere; }
+#currentDnsValue { display: block; max-width: 100%; text-align: left; }
+.th-sortable button { color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; }
+:focus-visible { scroll-margin-block: 5rem; }
+@media (max-width: 640px), (max-height: 520px) {
+  .modal-scrim { padding: 8px; }
+  .modal-scrim .modal-dialog { padding: 14px; max-height: calc(100vh - 16px); }
+  .modal-dialog .modal-header { flex-wrap: wrap; gap: 6px; }
 }

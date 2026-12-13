@@ -161,7 +161,7 @@ func TestNormalizeAndSkippedAndLiveProgress(t *testing.T) {
 
 	// UDP-only run on a DoH-only resolver should mark status="skipped", not "failed".
 	dohOnly := Resolver{ID: "dohonly", Name: "DoH Only", Category: CategoryPrivacy, Source: SourceBuiltin, DoH: "https://example.com/dns-query"}
-	rep := Run(context.Background(), []Resolver{dohOnly}, Options{Protocols: []string{"udp"}, Queries: 1, CheckIntegrity: false}, "1.5.1", nil)
+	rep := Run(context.Background(), []Resolver{dohOnly}, Options{Protocols: []string{"udp"}, Queries: 1, CheckIntegrity: false}, "1.5.2", nil)
 	if len(rep.Results) != 1 || rep.Results[0].Status != "skipped" {
 		t.Fatalf("expected skipped status for DoH-only resolver in UDP mode, got %+v", rep.Results)
 	}
@@ -214,7 +214,7 @@ func TestNormalizeAndSkippedAndLiveProgress(t *testing.T) {
 		StaggerMs:      0,
 		TimeoutMs:      1000,
 		CheckIntegrity: false,
-	}, "1.5.1", func(p Progress) {
+	}, "1.5.2", func(p Progress) {
 		if len(p.Partial) > 0 {
 			partialCount++
 		}
@@ -381,7 +381,7 @@ func TestUDPQuerierReusesClientAndCheckIntegrityReusesWarmQuerier(t *testing.T) 
 	}
 
 	dotRep := &Report{
-		Version: "1.5.1",
+		Version: "1.5.2",
 		Options: Options{Protocols: []string{"udp", "doh", "dot"}, Queries: 5, TimeoutMs: 2000},
 		Results: []*ServerResult{{
 			Resolver: Builtin()[0],
@@ -535,7 +535,7 @@ func TestCrossProviderCheckNoFalsePositives(t *testing.T) {
 
 func TestExportMarkdownNonActiveRows(t *testing.T) {
 	rep := &Report{
-		Version: "1.5.1",
+		Version: "1.5.2",
 		Options: DefaultOptions(),
 		Results: []*ServerResult{
 			{

@@ -8,8 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -61,13 +61,16 @@ type LookupResponse struct {
 
 // SanitizeLookupDomain normalizes a hostname or pasted URL into a valid DNS query name.
 func SanitizeLookupDomain(raw string) (string, error) {
+	if len(raw) > 4096 {
+		return "", errors.New("domain or URL too long")
+	}
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return "", errors.New("enter a domain name to query")
 	}
 	if strings.Contains(s, "://") {
 		u, err := url.Parse(s)
-		if err != nil || u.Host == "" {
+		if err != nil || u.Hostname() == "" || u.User != nil {
 			return "", fmt.Errorf("invalid domain or URL %q", raw)
 		}
 		s = u.Host
@@ -75,13 +78,38 @@ func SanitizeLookupDomain(raw string) (string, error) {
 		s = s[:i]
 	}
 	if host, port, err := net.SplitHostPort(s); err == nil && port != "" {
+		if !validPort(port) {
+			return "", errors.New("invalid domain port")
+		}
 		s = host
 	}
 	s = strings.ToLower(strings.Trim(strings.TrimSpace(s), "."))
-	if s == "" || len(s) > 253 || strings.ContainsAny(s, " \t\r\n") {
+	if !validDomain(s) {
 		return "", fmt.Errorf("invalid domain name %q", raw)
 	}
 	return s, nil
+}
+
+func validPort(s string) bool {
+	port, err := strconv.ParseUint(s, 10, 16)
+	return err == nil && port > 0
+}
+
+func validDomain(s string) bool {
+	if s == "" || len(s) > 253 {
+		return false
+	}
+	for label := range strings.SplitSeq(s, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, c := range label {
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func parseLookupQType(raw string) (string, uint16, error) {
@@ -144,7 +172,7 @@ func Lookup(ctx context.Context, resolvers []Resolver, req LookupRequest) (*Look
 
 	dohTransport := newDoHTransport(timeout)
 	defer dohTransport.CloseIdleConnections()
-	dohClient := &http.Client{Transport: dohTransport, Timeout: timeout}
+	dohClient := dohClientFor(dohTransport, timeout)
 	udpClient := &mdns.Client{Net: "udp", Timeout: timeout, UDPSize: 1232}
 
 	results := make([]LookupResolverResult, len(resolvers))
@@ -180,6 +208,7 @@ func Lookup(ctx context.Context, resolvers []Resolver, req LookupRequest) (*Look
 
 			q, err := newQuerierWithUDP(res, proto, timeout, dohClient, udpClient)
 			if err != nil {
+				out.Endpoint = ""
 				out.Status = "skipped"
 				out.Error = "No endpoint for " + strings.ToUpper(string(proto))
 				results[idx] = out
@@ -188,10 +217,10 @@ func Lookup(ctx context.Context, resolvers []Resolver, req LookupRequest) (*Look
 			defer q.close()
 
 			qctx, cancel := context.WithTimeout(ctx, timeout)
-			msg, rtt, err := q.exchange(qctx, newQuery(domain, qtype, true))
+			query := newQuery(domain, qtype, true)
+			msg, rtt, err := lookupExchange(qctx, q, query, &out, timeout)
 			cancel()
 
-			out.LatencyMs = round2(float64(rtt.Microseconds()) / 1000)
 			if err != nil {
 				out.Status = "error"
 				out.Error = classifyError(err) + ": " + err.Error()
@@ -205,6 +234,7 @@ func Lookup(ctx context.Context, resolvers []Resolver, req LookupRequest) (*Look
 				return
 			}
 
+			out.LatencyMs = round2(float64(rtt.Microseconds()) / 1000)
 			out.DNSSEC = msg.AuthenticatedData
 			out.Rcode = mdns.RcodeToString[msg.Rcode]
 			if out.Rcode == "" {
@@ -238,6 +268,20 @@ func Lookup(ctx context.Context, resolvers []Resolver, req LookupRequest) (*Look
 		Protocol:   proto,
 		Results:    results,
 	}, nil
+}
+
+// Lookup needs complete answers. Benchmark UDP measurements stay transport-specific.
+func lookupExchange(ctx context.Context, q querier, query *mdns.Msg, out *LookupResolverResult, timeout time.Duration) (*mdns.Msg, time.Duration, error) {
+	msg, rtt, err := q.exchange(ctx, query)
+	if !errors.Is(err, errTruncated) || out.Protocol != ProtoUDP || ctx.Err() != nil {
+		return msg, rtt, err
+	}
+	tcp := &streamQuerier{addr: out.Endpoint, timeout: timeout}
+	defer tcp.close()
+	start := time.Now()
+	msg, _, err = tcp.exchange(ctx, query)
+	out.Protocol = ProtoTCP
+	return msg, rtt + time.Since(start), err
 }
 
 func extractLookupAnswers(m *mdns.Msg) ([]LookupRecord, bool, string) {

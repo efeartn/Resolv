@@ -94,7 +94,7 @@ func checkIntegrity(ctx context.Context, servers []*serverState, results []*Serv
 	if client == nil {
 		transport := newDoHTransport(timeout)
 		defer transport.CloseIdleConnections()
-		client = &http.Client{Transport: transport, Timeout: timeout}
+		client = dohClientFor(transport, timeout)
 	}
 
 	total := len(servers) + 1
@@ -128,7 +128,7 @@ func checkIntegrity(ctx context.Context, servers []*serverState, results []*Serv
 			defer func() { <-sem }()
 
 			r := servers[i].resolver
-			if results[i].Status == "skipped" {
+			if !results[i].Overall.Valid() {
 				step("Skipped " + r.Name)
 				return
 			}
@@ -178,25 +178,30 @@ func checkIntegrity(ctx context.Context, servers []*serverState, results []*Serv
 	}
 	wg.Wait()
 
+	if ctx.Err() != nil {
+		return NetworkIntegrity{Summary: "Integrity checks interrupted."}
+	}
 	crossProviderCheck(results)
 
+	// A response from TEST-NET is network evidence, not proof against each provider.
 	for _, res := range results {
-		if ni.Intercepted && res.Resolver.PrimaryAddr() != "" && res.Resolver.Source != SourceSystem && res.Resolver.Source != SourceGateway {
-			res.Hijack.Status = HijackDetected
-			res.Hijack.Findings = append(res.Hijack.Findings,
-				fmt.Sprintf("Port 53 is intercepted on this network: the unroutable test address %s answered a DNS query.", canaryAddr))
-		}
 		if res.Hijack.Status == HijackDetected {
 			ni.HijackedCount++
 		}
 	}
 	switch {
 	case ni.Intercepted:
-		ni.Summary = "Your network or ISP transparently intercepts plain DNS (port 53). Queries to any DNS server are answered by a proxy resolver. Use DoH/DoT to bypass it."
+		ni.Summary = "A reserved test address answered a DNS query. Plain DNS traffic may be intercepted on this network."
 	case ni.HijackedCount > 0:
-		ni.Summary = fmt.Sprintf("%d resolver(s) returned tampered or redirected answers over plain DNS. Encrypted DNS (DoH/DoT) is unaffected.", ni.HijackedCount)
+		ni.Summary = fmt.Sprintf("%d resolver(s) showed signs of redirection over plain DNS.", ni.HijackedCount)
 	default:
-		ni.Summary = "No DNS interception or tampering detected."
+		ni.Summary = "The port 53 canary did not reply. Resolver comparisons were inconclusive."
+		for _, res := range results {
+			if res.Hijack.Status == HijackClean {
+				ni.Summary = "No interception detected in the completed checks."
+				break
+			}
+		}
 	}
 	return ni
 }
@@ -219,6 +224,9 @@ func ask(ctx context.Context, q querier, name string, qtype uint16, dnssec bool,
 	qctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	r, _, err := q.exchange(qctx, newQuery(name, qtype, dnssec))
+	if err == nil && r == nil {
+		return nil, fmt.Errorf("empty DNS response")
+	}
 	return r, err
 }
 
@@ -234,7 +242,7 @@ func checkDNSSEC(ctx context.Context, p integrityProbe, timeout time.Duration) s
 	}
 	good, err1 := ask(ctx, q, dnssecSigned, mdns.TypeA, true, timeout)
 	bad, err2 := ask(ctx, q, dnssecBroken, mdns.TypeA, true, timeout)
-	if err1 != nil || err2 != nil {
+	if err1 != nil || err2 != nil || good == nil || bad == nil || good.Rcode != mdns.RcodeSuccess || len(aRecords(good)) == 0 || anyBogon(aRecords(good)) {
 		return "unknown"
 	}
 	ad := good.AuthenticatedData
@@ -242,17 +250,21 @@ func checkDNSSEC(ctx context.Context, p integrityProbe, timeout time.Duration) s
 	switch {
 	case ad && rejects:
 		return "validating"
-	case !ad && !rejects:
-		return "not-validating"
-	case rejects:
-		return "validating" // validates but does not echo AD
-	default:
+	case bad.Rcode == mdns.RcodeSuccess && len(aRecords(bad)) > 0 && !anyBogon(aRecords(bad)):
+		if !ad {
+			return "not-validating"
+		}
 		return "partial"
+	case rejects:
+		return "partial"
+	default:
+		return "unknown"
 	}
 }
 
 // checkFiltering probes known ad/tracker domains to determine whether the
-// resolver actively sinkholes or refuses advertising and telemetry hosts.
+// resolver blocks advertising hosts. Refusals and empty answers alone
+// are inconclusive (resolver ACLs or names without A records).
 func checkFiltering(ctx context.Context, p integrityProbe, timeout time.Duration) FilteringResult {
 	q := p.udp
 	if q == nil {
@@ -261,16 +273,16 @@ func checkFiltering(ctx context.Context, p integrityProbe, timeout time.Duration
 	if q == nil {
 		return FilteringResult{Method: "unknown"}
 	}
-	res := FilteringResult{
-		Checked:     true,
-		TestedCount: len(adCanaryDomains),
-		Method:      "none",
-	}
+	res := FilteringResult{Method: "none"}
 	for _, host := range adCanaryDomains {
 		m, err := ask(ctx, q, host, mdns.TypeA, false, timeout)
 		if err != nil || m == nil {
 			continue
 		}
+		if m.Rcode != mdns.RcodeNameError && (m.Rcode != mdns.RcodeSuccess || len(aRecords(m)) == 0) {
+			continue
+		}
+		res.TestedCount++
 		blocked, method := isSinkholed(m)
 		if blocked {
 			res.BlockedCount++
@@ -281,6 +293,10 @@ func checkFiltering(ctx context.Context, p integrityProbe, timeout time.Duration
 		}
 	}
 	res.BlocksAds = res.BlockedCount > 0
+	res.Checked = res.BlocksAds || res.TestedCount == len(adCanaryDomains)
+	if !res.Checked {
+		res.Method = "unknown"
+	}
 	return res
 }
 
@@ -317,7 +333,7 @@ func checkHijack(ctx context.Context, _ Resolver, p integrityProbe, timeout time
 		egressWG.Add(1)
 		go func() {
 			defer egressWG.Done()
-			if m, err := ask(ctx, p.udp, egressName, mdns.TypeA, false, timeout); err == nil {
+			if m, err := ask(ctx, p.udp, egressName, mdns.TypeA, false, timeout); err == nil && m.Rcode == mdns.RcodeSuccess {
 				res.UDPEgress = firstA(m)
 			}
 		}()
@@ -326,7 +342,7 @@ func checkHijack(ctx context.Context, _ Resolver, p integrityProbe, timeout time
 		egressWG.Add(1)
 		go func() {
 			defer egressWG.Done()
-			if m, err := ask(ctx, p.doh, egressName, mdns.TypeA, false, timeout); err == nil {
+			if m, err := ask(ctx, p.doh, egressName, mdns.TypeA, false, timeout); err == nil && m.Rcode == mdns.RcodeSuccess {
 				res.DoHEgress = firstA(m)
 			}
 		}()
@@ -340,15 +356,13 @@ func checkHijack(ctx context.Context, _ Resolver, p integrityProbe, timeout time
 		return res
 	}
 
-	res.Status = HijackClean
-
 	ghost := "resolv-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16] + ".com"
 	var (
-		probeWG                  sync.WaitGroup
-		uGhost, dGhost           *mdns.Msg
-		errUGhost, errDGhost     error
-		uRedirect, dRedirect     *mdns.Msg
-		errURedir, errDRedir     error
+		probeWG              sync.WaitGroup
+		uGhost, dGhost       *mdns.Msg
+		errUGhost, errDGhost error
+		uRedirect, dRedirect *mdns.Msg
+		errURedir, errDRedir error
 	)
 	probeWG.Add(4)
 	go func() {
@@ -369,6 +383,13 @@ func checkHijack(ctx context.Context, _ Resolver, p integrityProbe, timeout time
 	}()
 	probeWG.Wait()
 
+	if errUGhost == nil && errDGhost == nil && errURedir == nil && errDRedir == nil &&
+		uGhost.Rcode == mdns.RcodeNameError && dGhost.Rcode == mdns.RcodeNameError &&
+		uRedirect.Rcode == mdns.RcodeSuccess && dRedirect.Rcode == mdns.RcodeSuccess &&
+		len(aRecords(uRedirect)) > 0 && len(aRecords(dRedirect)) > 0 && !anyBogon(aRecords(uRedirect)) && !anyBogon(aRecords(dRedirect)) {
+		res.Status = HijackClean
+	}
+
 	// 1. NXDOMAIN rewriting: a random name must not resolve.
 	if errUGhost == nil && errDGhost == nil {
 		if dGhost.Rcode == mdns.RcodeNameError && uGhost.Rcode == mdns.RcodeSuccess && len(aRecords(uGhost)) > 0 {
@@ -380,7 +401,7 @@ func checkHijack(ctx context.Context, _ Resolver, p integrityProbe, timeout time
 	}
 
 	// 2. Redirection to private/bogon addresses (block pages, captive portals).
-	if errURedir == nil && errDRedir == nil {
+	if errURedir == nil && errDRedir == nil && uRedirect.Rcode == mdns.RcodeSuccess && dRedirect.Rcode == mdns.RcodeSuccess {
 		ua, da := aRecords(uRedirect), aRecords(dRedirect)
 		if anyBogon(ua) && len(da) > 0 && !anyBogon(da) {
 			res.Status = HijackDetected
@@ -419,7 +440,7 @@ func sameProvider(a, b Resolver) bool {
 func crossProviderCheck(results []*ServerResult) {
 	byNet := map[string][]*ServerResult{}
 	for _, r := range results {
-		if r.Hijack.UDPEgress == "" {
+		if r.Hijack.UDPEgress == "" || anyBogon([]string{r.Hijack.UDPEgress}) {
 			continue
 		}
 		key := prefix(r.Hijack.UDPEgress, 24)

@@ -4,6 +4,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -184,5 +186,40 @@ func TestDNSBackupPersistence(t *testing.T) {
 	}
 	if len(after) != 1 || after["eth0"].AdapterName != "Ethernet" {
 		t.Fatalf("unexpected backups after deleting adapter 12: %+v", after)
+	}
+}
+
+func TestCorruptionPreservedAndTempFilesIsolated(t *testing.T) {
+	withTempConfigDir(t)
+	for _, name := range []string{dnsBackupFile, historyFile} {
+		path := filepath.Join(overrideDir, name)
+		if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if name == historyFile {
+			if _, err := AppendHistory(HistoryEntry{}, 25); err == nil {
+				t.Fatal("history overwritten")
+			}
+		} else {
+			if SaveDNSBackup(DNSBackup{AdapterID: "one"}) == nil || DeleteDNSBackup("one") == nil {
+				t.Fatal("bad backup ignored")
+			}
+		}
+		if b, _ := os.ReadFile(path); string(b) != "{" {
+			t.Fatal(string(b))
+		}
+	}
+	path, _ := SettingsPath()
+	if err := os.WriteFile(path+".tmp", []byte("existing"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveSettings(&Settings{CategoryFilter: "old-filter"}); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(path + ".tmp"); string(b) != "existing" {
+		t.Fatal("clobbered shared temp")
+	}
+	if s, err := LoadSettings(); err != nil || s.CategoryFilter != "all" {
+		t.Fatal(s, err)
 	}
 }

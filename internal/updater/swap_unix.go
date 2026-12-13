@@ -43,6 +43,9 @@ func checkSelfUpdateTarget() (target string, writable bool, note string) {
 		return exe, false, "macOS App Translocation is active because Resolv was launched from a quarantined folder. Move Resolv.app to /Applications or a permanent folder to enable one-click updates."
 	}
 
+	if runtime.GOOS == "darwin" && macAppBundleRoot(exe) == "" {
+		return exe, false, "Automatic updates require the Resolv.app bundle."
+	}
 	checkTarget := exe
 	if runtime.GOOS == "darwin" {
 		if appRoot := macAppBundleRoot(exe); appRoot != "" {
@@ -62,6 +65,7 @@ func hotSwapAndRelaunch(newArtifact, currentExe string) error {
 		if appRoot := macAppBundleRoot(currentExe); appRoot != "" && strings.HasSuffix(strings.ToLower(newArtifact), ".zip") {
 			return hotSwapMacAppBundle(newArtifact, appRoot)
 		}
+		return fmt.Errorf("cannot install a macOS archive outside Resolv.app")
 	}
 	return hotSwapBinary(newArtifact, currentExe)
 }
@@ -93,20 +97,19 @@ pid="$1"
 src="$2"
 dst="$3"
 stage="$4"
-bak="${dst}.bak"
+bak="$stage/previous.app"
 i=0
 while kill -0 "$pid" 2>/dev/null && [ $i -lt 50 ]; do
   sleep 0.2
   i=$((i + 1))
 done
-rm -rf "$bak"
 if mv "$dst" "$bak"; then
   if mv "$src" "$dst"; then
     rm -rf "$bak" "$stage"
     open -n "$dst"
     exit 0
   else
-    mv "$bak" "$dst"
+    mv "$bak" "$dst" || exit 1
   fi
 fi
 rm -rf "$stage"

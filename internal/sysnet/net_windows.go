@@ -193,12 +193,19 @@ func detect(ctx context.Context) (*Info, error) {
 	}
 	info.OSName = strings.TrimPrefix(strings.TrimSpace(d.OS), "Microsoft ")
 
-	// Prefer physical adapters with a default route, lowest metric first.
-	sort.SliceStable(d.Adapters, func(i, j int) bool {
-		a, b := d.Adapters[i], d.Adapters[j]
+	return windowsAdapters(info, d.Adapters)
+}
+
+func windowsAdapters(info *Info, adapters []winAdapter) (*Info, error) {
+	// Route cost takes precedence over physical vs virtual (e.g. VPNs).
+	sort.SliceStable(adapters, func(i, j int) bool {
+		a, b := adapters[i], adapters[j]
 		ag, bg := a.Gateway != "", b.Gateway != ""
 		if ag != bg {
 			return ag
+		}
+		if ag && a.Metric != b.Metric {
+			return a.Metric < b.Metric
 		}
 		ap, bp := a.Hardware && !a.Virtual, b.Hardware && !b.Virtual
 		if ap != bp {
@@ -206,8 +213,7 @@ func detect(ctx context.Context) (*Info, error) {
 		}
 		return a.Metric < b.Metric
 	})
-	var fallback []Adapter
-	for _, a := range d.Adapters {
+	for _, a := range adapters {
 		iface := Adapter{
 			ID:        strconv.Itoa(a.Index),
 			Name:      a.Name,
@@ -220,17 +226,10 @@ func detect(ctx context.Context) (*Info, error) {
 			DNS:       []string(a.DNS),
 			DNSManual: a.StaticDNS,
 		}
-		// Hide disconnected/virtual noise (Hyper-V, VPN taps) unless it is all we have.
-		if !(a.Hardware && !a.Virtual) && a.Gateway == "" {
-			if len(iface.IPv4) > 0 || len(iface.IPv6) > 0 || len(iface.DNS) > 0 {
-				fallback = append(fallback, iface)
-			}
+		if a.Index <= 0 || !iface.Online() {
 			continue
 		}
 		info.Interfaces = append(info.Interfaces, iface)
-	}
-	if len(info.Interfaces) == 0 && len(fallback) > 0 {
-		info.Interfaces = fallback
 	}
 	if len(info.Interfaces) == 0 {
 		return info, ErrNoInterface
@@ -263,22 +262,14 @@ func applyDNS(ctx context.Context, iface *Adapter, servers []string) error {
 	if err != nil {
 		return err
 	}
-	v4 := make([]string, 0, len(servers))
-	v6 := make([]string, 0, len(servers))
-	for _, s := range servers {
-		if strings.Contains(s, ":") {
-			v6 = append(v6, s)
-		} else {
-			v4 = append(v4, s)
-		}
-	}
+	v4, v6 := splitFamilies(servers)
 	script := fmt.Sprintf(`if (Get-Command Set-DnsClientServerAddress -ErrorAction SilentlyContinue) {
   Set-DnsClientServerAddress -InterfaceIndex %d -ServerAddresses @(%s)
 } else {
   $name = (Get-CimInstance Win32_NetworkAdapter -Filter "InterfaceIndex=%d").NetConnectionID
   $v4 = @(%s); $v6 = @(%s)
-  if ($v4.Count -gt 0) { & netsh.exe interface ipv4 set dns name="$name" static $v4[0] primary | Out-Null; for ($i=1; $i -lt $v4.Count; $i++) { & netsh.exe interface ipv4 add dns name="$name" $v4[$i] index=($i+1) | Out-Null } }
-  if ($v6.Count -gt 0) { & netsh.exe interface ipv6 set dnsservers name="$name" static $v6[0] primary | Out-Null; for ($i=1; $i -lt $v6.Count; $i++) { & netsh.exe interface ipv6 add dnsservers name="$name" $v6[$i] index=($i+1) | Out-Null } }
+  if ($v4.Count -gt 0) { & netsh.exe interface ipv4 set dns name="$name" static $v4[0] primary | Out-Null; if ($LASTEXITCODE) { throw 'netsh set DNS failed' }; for ($i=1; $i -lt $v4.Count; $i++) { & netsh.exe interface ipv4 add dns name="$name" $v4[$i] index=($i+1) | Out-Null; if ($LASTEXITCODE) { throw 'netsh add DNS failed' } } }
+  if ($v6.Count -gt 0) { & netsh.exe interface ipv6 set dnsservers name="$name" static $v6[0] primary | Out-Null; if ($LASTEXITCODE) { throw 'netsh set DNS failed' }; for ($i=1; $i -lt $v6.Count; $i++) { & netsh.exe interface ipv6 add dnsservers name="$name" $v6[$i] index=($i+1) | Out-Null; if ($LASTEXITCODE) { throw 'netsh add DNS failed' } } }
 }
 Clear-DnsClientCache -ErrorAction SilentlyContinue; & ipconfig.exe /flushdns | Out-Null`,
 		idx, psList(servers), idx, psList(v4), psList(v6))
@@ -295,7 +286,9 @@ func resetDNS(ctx context.Context, iface *Adapter) error {
 } else {
   $name = (Get-CimInstance Win32_NetworkAdapter -Filter "InterfaceIndex=%d").NetConnectionID
   & netsh.exe interface ipv4 set dns name="$name" dhcp | Out-Null
+  if ($LASTEXITCODE) { throw 'netsh reset DNS failed' }
   & netsh.exe interface ipv6 set dnsservers name="$name" dhcp | Out-Null
+  if ($LASTEXITCODE) { throw 'netsh reset DNS failed' }
 }
 Clear-DnsClientCache -ErrorAction SilentlyContinue; & ipconfig.exe /flushdns | Out-Null`, idx, idx)
 	return runPrivileged(ctx, script)

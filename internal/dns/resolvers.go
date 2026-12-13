@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"unicode"
 )
 
 // Category is a coarse, user-facing classification of a resolver.
@@ -293,7 +294,10 @@ func appendUnique(s []string, v string) []string {
 // an IPv6 address, an https:// DoH URL or a tls:// DoT host name.
 func ParseCustom(name, input string) (Resolver, error) {
 	r := Resolver{Category: CategoryCustom, Source: SourceCustom}
-	tokens := strings.FieldsFunc(input, func(c rune) bool { return c == ',' || c == ' ' || c == '\t' || c == '\n' || c == ';' })
+	if len(input) > 4096 || len(name) > 512 || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+		return r, errors.New("invalid resolver name or input length")
+	}
+	tokens := strings.FieldsFunc(input, func(c rune) bool { return c == ',' || c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == ';' })
 	if len(tokens) == 0 {
 		return r, errors.New("enter an IPv4/IPv6 address, a DoH URL (https://…) or a DoT host (tls://…)")
 	}
@@ -301,13 +305,20 @@ func ParseCustom(name, input string) (Resolver, error) {
 		switch {
 		case strings.HasPrefix(strings.ToLower(t), "https://"):
 			u, err := url.Parse(t)
-			if err != nil || u.Host == "" {
+			if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" || strings.HasSuffix(u.Host, ":") ||
+				(u.Port() != "" && !validPort(u.Port())) || (net.ParseIP(u.Hostname()) == nil && !validDomain(u.Hostname())) {
 				return r, fmt.Errorf("invalid DoH URL %q", t)
 			}
 			r.DoH = u.String()
 		case strings.HasPrefix(strings.ToLower(t), "tls://"):
-			host := strings.TrimSuffix(strings.TrimPrefix(t[len("tls://"):], "/"), ":853")
-			if host == "" || strings.ContainsAny(host, "/ ") {
+			host := t[len("tls://"):]
+			if h, port, err := net.SplitHostPort(host); err == nil && port == "853" {
+				host = h
+			}
+			if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+				host = host[1 : len(host)-1]
+			}
+			if net.ParseIP(host) == nil && !validDomain(host) {
 				return r, fmt.Errorf("invalid DoT host %q", t)
 			}
 			r.DoT = host
@@ -322,8 +333,8 @@ func ParseCustom(name, input string) (Resolver, error) {
 			if ip == nil {
 				return r, fmt.Errorf("%q is not a valid IP address, DoH URL or tls:// host", t)
 			}
-			if ip.IsUnspecified() {
-				return r, fmt.Errorf("unspecified IP address %q cannot be used as a DNS resolver", t)
+			if ip.IsUnspecified() || ip.IsMulticast() || ip.Equal(net.IPv4bcast) {
+				return r, fmt.Errorf("invalid unicast IP address %q cannot be used as a DNS resolver", t)
 			}
 			if ip.To4() != nil {
 				r.IPv4 = appendUnique(r.IPv4, ip.String())
@@ -338,8 +349,8 @@ func ParseCustom(name, input string) (Resolver, error) {
 	if name == "" {
 		name = tokens[0]
 	}
-	if len(name) > 48 {
-		name = name[:48]
+	if chars := []rune(name); len(chars) > 48 {
+		name = string(chars[:48])
 	}
 	r.Name = name
 	canonTokens := make([]string, 0, len(r.IPv4)+len(r.IPv6)+2)

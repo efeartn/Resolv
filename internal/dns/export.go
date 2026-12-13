@@ -39,6 +39,20 @@ func protoAvg(s *ServerResult, p Protocol) string {
 
 func ff(v float64) string { return strconv.FormatFloat(v, 'f', 2, 64) }
 
+func measured(st Stats, v float64) string {
+	if !st.Valid() {
+		return ""
+	}
+	return ff(v)
+}
+
+func csvText(v string) string {
+	if t := strings.TrimSpace(v); t != "" && strings.ContainsAny(t[:1], "=+-@") {
+		return "'" + v
+	}
+	return v
+}
+
 func exportCSV(r *Report) (string, error) {
 	var buf bytes.Buffer
 	w := csv.NewWriter(&buf)
@@ -46,17 +60,25 @@ func exportCSV(r *Report) (string, error) {
 		"rank", "name", "category", "source", "address", "doh", "dot", "status", "primary_protocol",
 		"avg_ms", "min_ms", "max_ms", "median_ms", "p95_ms", "jitter_ms", "loss_pct",
 		"cached_avg_ms", "uncached_avg_ms", "udp_avg_ms", "tcp_avg_ms", "doh_avg_ms", "dot_avg_ms",
-		"dnssec", "blocks_ads", "hijack_status", "udp_egress", "doh_egress",
+		"dnssec", "blocks_ads", "hijack_status", "udp_egress", "doh_egress", "sent", "received", "cancelled",
 	})
 	for _, s := range r.Results {
 		o := s.Overall
+		loss, blocked := "", ""
+		if o.Sent > 0 {
+			loss = ff(o.Loss)
+		}
+		if s.Filtering.Checked {
+			blocked = strconv.FormatBool(s.Filtering.BlocksAds)
+		}
 		_ = w.Write([]string{
-			strconv.Itoa(s.Rank), s.Resolver.Name, string(s.Resolver.Category), string(s.Resolver.Source),
+			strconv.Itoa(s.Rank), csvText(s.Resolver.Name), string(s.Resolver.Category), string(s.Resolver.Source),
 			s.Resolver.PrimaryAddr(), s.Resolver.DoH, s.Resolver.DoT, s.Status, string(s.Primary),
-			ff(o.Avg), ff(o.Min), ff(o.Max), ff(o.Median), ff(o.P95), ff(o.Jitter), ff(o.Loss),
-			ff(s.Cached.Avg), ff(s.Uncached.Avg),
+			measured(o, o.Avg), measured(o, o.Min), measured(o, o.Max), measured(o, o.Median), measured(o, o.P95), measured(o, o.Jitter), loss,
+			measured(s.Cached, s.Cached.Avg), measured(s.Uncached, s.Uncached.Avg),
 			protoAvg(s, ProtoUDP), protoAvg(s, ProtoTCP), protoAvg(s, ProtoDoH), protoAvg(s, ProtoDoT),
-			s.DNSSEC, strconv.FormatBool(s.Filtering.BlocksAds), string(s.Hijack.Status), s.Hijack.UDPEgress, s.Hijack.DoHEgress,
+			s.DNSSEC, blocked, string(s.Hijack.Status), s.Hijack.UDPEgress, s.Hijack.DoHEgress,
+			strconv.Itoa(o.Sent), strconv.Itoa(o.Received), strconv.FormatBool(r.Cancelled),
 		})
 	}
 	w.Flush()
@@ -94,6 +116,9 @@ func exportMarkdown(r *Report) string {
 	fmt.Fprintf(&b, "- **Duration:** %.1f s\n", float64(r.DurationMs)/1000)
 	fmt.Fprintf(&b, "- **Protocols:** %s · **Queries:** %d per server/protocol/kind · **Timeout:** %d ms\n",
 		strings.ToUpper(strings.Join(r.Options.Protocols, ", ")), r.Options.Queries, r.Options.TimeoutMs)
+	if r.Cancelled {
+		b.WriteString("- **Cancelled** — partial measurements only.\n")
+	}
 	if r.Recommendation != nil {
 		fmt.Fprintf(&b, "- **Recommendation:** %s\n", r.Recommendation.Headline)
 	}
@@ -108,7 +133,7 @@ func exportMarkdown(r *Report) string {
 	if includeTCP {
 		b.WriteString(" TCP |")
 	}
-	b.WriteString(" DNSSEC | AdBlock | Hijack |\n")
+	b.WriteString(" DNSSEC | AdBlock | Hijack | Status | Replies |\n")
 
 	b.WriteString("|---:|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
 	if includeDoT {
@@ -117,7 +142,7 @@ func exportMarkdown(r *Report) string {
 	if includeTCP {
 		b.WriteString("---:|")
 	}
-	b.WriteString("---|---|---|\n")
+	b.WriteString("---|---|---|---|---:|\n")
 
 	for _, s := range r.Results {
 		addr := s.Resolver.PrimaryAddr()
@@ -133,25 +158,28 @@ func exportMarkdown(r *Report) string {
 		isNonActive := s.Status == "failed" || s.Status == "skipped" || s.Status == "pending"
 		avg := ff(s.Overall.Avg)
 		p95 := ff(s.Overall.P95)
-		cached := ff(s.Cached.Avg)
-		uncached := ff(s.Uncached.Avg)
+		cached := mdCell(measured(s.Cached, s.Cached.Avg))
+		uncached := mdCell(measured(s.Uncached, s.Uncached.Avg))
 		minVal := ff(s.Overall.Min)
 		maxVal := ff(s.Overall.Max)
 		jitter := ff(s.Overall.Jitter)
 		loss := ff(s.Overall.Loss) + "%"
-		if isNonActive {
+		if isNonActive || !s.Overall.Valid() {
 			avg = s.Status
 			p95, cached, uncached, minVal, maxVal, jitter = "—", "—", "—", "—", "—", "—"
-			if s.Status == "skipped" || s.Status == "pending" {
+			if s.Overall.Sent == 0 {
 				loss = "—"
 			}
 		}
-		adBlock := "No"
-		if s.Filtering.BlocksAds {
+		adBlock := "—"
+		if s.Filtering.Checked {
+			adBlock = "No"
+		}
+		if s.Filtering.Checked && s.Filtering.BlocksAds {
 			adBlock = fmt.Sprintf("Yes (%d/%d)", s.Filtering.BlockedCount, s.Filtering.TestedCount)
 		}
 		fmt.Fprintf(&b, "| %d | %s | %s | `%s` | **%s** | %s | %s | %s | %s | %s | %s | %s | %s | %s |",
-			s.Rank, mdCell(s.Resolver.Name), s.Resolver.Category, addr, avg,
+			s.Rank, mdCell(s.Resolver.Name), s.Resolver.Category, mdCell(addr), avg,
 			p95, cached, uncached, minVal, maxVal, jitter,
 			loss, mdCell(protoAvg(s, ProtoUDP)), mdCell(protoAvg(s, ProtoDoH)))
 		if includeDoT {
@@ -160,7 +188,7 @@ func exportMarkdown(r *Report) string {
 		if includeTCP {
 			fmt.Fprintf(&b, " %s |", mdCell(protoAvg(s, ProtoTCP)))
 		}
-		fmt.Fprintf(&b, " %s | %s | %s |\n", s.DNSSEC, adBlock, s.Hijack.Status)
+		fmt.Fprintf(&b, " %s | %s | %s | %s | %d/%d |\n", s.DNSSEC, adBlock, s.Hijack.Status, s.Status, s.Overall.Received, s.Overall.Sent)
 	}
 	b.WriteString("\n_Generated by Resolv — free software under the GNU GPLv3._\n")
 	return b.String()

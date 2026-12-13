@@ -13,7 +13,7 @@
 
   // Application UI State
   const state = {
-    version: '1.5.1',
+    version: '1.5.2',
     mode: 'simple',            // 'simple' | 'pro'
     categoryFilter: 'all',     // 'all' | 'Privacy' | 'Ad-blocking' | 'Standard' | 'Family' | 'Custom'
     searchQuery: '',           // free-text filter
@@ -199,12 +199,16 @@
       ta.value = val;
       ta.style.position = 'fixed';
       ta.style.opacity = '0';
-      document.body.appendChild(ta);
+      const before = document.activeElement;
+      (dialogs.at(-1)?.modal || document.body).appendChild(ta);
       ta.select();
-      try { document.execCommand('copy'); } catch (_) {}
-      document.body.removeChild(ta);
+      try { copied = document.execCommand('copy'); } catch (_) {}
+      ta.remove();
+      before?.focus({ preventScroll: true });
     }
-    if (successMsg) showToast(successMsg, 'success');
+    if (!copied) showToast('Clipboard unavailable. Select the text and copy it manually.', 'error');
+    else if (successMsg) showToast(successMsg, 'success');
+    return copied;
   }
 
   // Uniform Inline Vector Icons (consistent across Windows/macOS/Linux without OS emojis)
@@ -376,6 +380,8 @@
       error: 'toast-banner toast-error px-4 py-3 text-xs flex items-center justify-between gap-3',
       info: 'toast-banner toast-info px-4 py-3 text-xs flex items-center justify-between gap-3'
     };
+    const parent = dialogs.at(-1)?.modal.querySelector('.modal-dialog');
+    if (parent) parent.prepend(el);
     toastKind = kind || 'info';
     el.className = styles[toastKind] || styles.info;
     txt.textContent = message;
@@ -423,13 +429,13 @@
 
     $('elevatedBadge').classList.toggle('hidden', !net.elevated);
 
-    const isOffline = state.network ? state.network.online === false : navigator.onLine === false;
+    const isOffline = net.online === false || navigator.onLine === false;
     $('offlineBadge').classList.toggle('hidden', !isOffline);
     $('offlineBanner').classList.toggle('hidden', !isOffline && (!net.warnings || net.warnings.length === 0));
-    if (isOffline) {
-      $('offlineBannerText').textContent = 'No active network route detected. Connect to Wi-Fi or Ethernet and click Re-check Network.';
-    } else if (net.warnings && net.warnings.length > 0) {
+    if (net.warnings?.length) {
       $('offlineBannerText').textContent = net.warnings.join(' ');
+    } else if (isOffline) {
+      $('offlineBannerText').textContent = 'No active network route detected. Connect to Wi-Fi or Ethernet and click Re-check Network.';
     }
 
     const sel = $('interfaceSelect');
@@ -441,6 +447,7 @@
       opt.textContent = 'No active interface found';
       sel.appendChild(opt);
     } else {
+      if (!net.active) sel.add(new Option('Select a network service', ''));
       interfaces.forEach((iface) => {
         const opt = document.createElement('option');
         opt.value = iface.id;
@@ -452,7 +459,7 @@
 
     const active = net.active;
     if (active) {
-      const ip4 = (active.ipv4 && active.ipv4[0]) || 'no IPv4';
+      const ip4 = active.ipv4?.[0] || active.ipv6?.[0] || 'No address';
       const gw = active.gateway || net.gateway || 'no gateway';
       const metaText = `${ip4} · GW ${gw}`;
       $('interfaceMetaValue').textContent = metaText;
@@ -467,6 +474,7 @@
     const sysDns = (net.systemDns && net.systemDns.length > 0)
       ? net.systemDns.join(', ')
       : (active && active.dns && active.dns.length > 0 ? active.dns.join(', ') : 'None detected');
+    $('currentDnsValue').disabled = sysDns === 'None detected';
     $('currentDnsValue').textContent = sysDns;
     $('currentDnsValue').title = sysDns && sysDns !== 'None detected'
       ? `Click to copy: ${sysDns}`
@@ -503,7 +511,7 @@
     const hijackEl = $('hijackBanner');
     const kpiEl = $('kpiSummaryStrip');
 
-    if (!report) {
+    if (!report || state.running) {
       winnerEl.classList.add('hidden');
       hijackEl.classList.add('hidden');
       if (kpiEl) kpiEl.classList.add('hidden');
@@ -517,7 +525,13 @@
     const validResults = (report.results || []).filter(
       (r) => r.status !== 'failed' && r.status !== 'skipped' && r.status !== 'pending' && r.overall && r.overall.received > 0
     );
-    if (kpiEl && validResults.length > 0) {
+    if (kpiEl) kpiEl.classList.toggle('hidden', !validResults.length || state.mode !== 'pro');
+    if (kpiEl && validResults.length > 0 && state.mode === 'pro') {
+      for (const kind of ['Cached', 'Uncached']) {
+        const tile = $('kpi' + kind + 'Val');
+        tile.title = tile.textContent = '—';
+        $('kpi' + kind + 'Sub').textContent = 'No samples';
+      }
       kpiEl.classList.remove('hidden');
       const byAvg = [...validResults].sort((a, b) => a.overall.avgMs - b.overall.avgMs)[0];
       const byCached = [...validResults].filter((r) => r.cached && r.cached.received > 0).sort((a, b) => a.cached.avgMs - b.cached.avgMs)[0];
@@ -542,12 +556,14 @@
         $('kpiUncachedVal').title = uncachedVal;
         $('kpiUncachedSub').textContent = `True recursive authority lookup`;
       }
-      const secVal = `${dnssecCount}/${validResults.length} DNSSEC · ${adBlockCount} AdBlock`;
+      const audited = validResults.filter((r) => r.dnssec && r.dnssec !== 'unknown').length;
+      const filtered = validResults.filter((r) => r.filtering?.checked).length;
+      const secVal = (audited ? dnssecCount + '/' + audited : '—') + ' DNSSEC · ' + (filtered ? adBlockCount + '/' + filtered : '—') + ' AdBlock';
       $('kpiSecurityVal').textContent = secVal;
       $('kpiSecurityVal').title = secVal;
       $('kpiSecuritySub').textContent = report.network && report.network.intercepted
         ? 'Port 53 Intercepted'
-        : 'Port 53 Unmodified';
+        : report.network?.checked ? 'No canary reply' : 'Not checked';
     }
 
     if (report.network && (report.network.intercepted || report.network.hijackedCount > 0)) {
@@ -561,7 +577,7 @@
     }
 
     const rec = report.recommendation;
-    if (rec) {
+    if (rec && !report.cancelled) {
       winnerEl.classList.remove('hidden');
       $('winnerAvgBadge').textContent = `${rec.avgMs.toFixed(1)} ms avg`;
       $('winnerHeadline').textContent = rec.headline;
@@ -575,9 +591,7 @@
   }
 
   function getSourceList() {
-    if (state.running && Array.isArray(state.liveResults) && state.liveResults.length > 0) {
-      return state.liveResults;
-    }
+    if (state.running) return state.liveResults;
     if (state.report && Array.isArray(state.report.results) && state.report.results.length > 0) {
       return state.report.results;
     }
@@ -708,6 +722,9 @@
   }
 
   function renderTablesOnly() {
+    const focus = document.activeElement;
+    const restore = focus?.closest('#simpleListContainer, #proViewSection') && focus.tagName === 'BUTTON'
+      ? [...focus.attributes].find((a) => a.name.startsWith('data-')) : null;
     const items = getDisplayItems();
     const sourceList = getSourceList();
     const totalAvailable = sourceList ? sourceList.length : state.resolvers.length;
@@ -738,6 +755,10 @@
     } else {
       renderSimpleList(items, maxCeiling, sysAvg, activeIPSet);
     }
+    if (restore && !focus.isConnected) {
+      const panel = $(state.mode === 'pro' ? 'proViewSection' : 'simpleViewSection');
+      panel.querySelector('button[' + restore.name + '="' + CSS.escape(restore.value) + '"]')?.focus({ preventScroll: true });
+    }
   }
 
   function renderResults() {
@@ -748,6 +769,23 @@
   function compareToggleBtnHTML(resolverId, small = false) {
     const selected = state.compareIds.includes(resolverId);
     return `<button type="button" data-compare-toggle="${escapeHTML(resolverId)}" title="${selected ? 'Remove from side-by-side comparison' : 'Select for side-by-side comparison (up to 3)'}" class="btn-compare ${small ? 'btn-compare-sm' : ''} ${selected ? 'is-selected' : ''} font-mono">${selected ? 'Selected' : 'Compare'}</button>`;
+  }
+
+  // Preserve unchanged rows (including focused buttons) between live snapshots.
+  // Expanded Pro results have a second table row and use one batched replacement.
+  const rowMarkup = new WeakMap();
+  function paintRows(container, rows) {
+    if (!state.running || (state.mode === 'pro' && state.expandedIds.size) || container.children.length !== rows.length) {
+      container.innerHTML = rows.join('');
+    } else {
+      rows.forEach((html, i) => {
+        const node = container.children[i];
+        if (rowMarkup.get(node) !== html) node.outerHTML = html.trim();
+      });
+    }
+    if (state.running && container.children.length === rows.length) {
+      rows.forEach((html, i) => rowMarkup.set(container.children[i], html));
+    }
   }
 
   function renderSimpleList(items, maxCeiling, sysAvg, activeIPSet) {
@@ -761,7 +799,7 @@
       return;
     }
 
-    container.innerHTML = items.map((item) => {
+    paintRows(container, items.map((item) => {
       const r = item.resolver;
       const isSkipped = item.status === 'skipped';
       const isFailed = item.status === 'failed';
@@ -812,7 +850,7 @@
             ${isSkipped
               ? `<span class="badge-pill badge-neutral font-mono" title="No endpoint matches selected transport protocols">Skipped</span>`
               : isPending
-                ? `<span class="badge-pill badge-neutral font-mono">${state.running ? 'Testing…' : 'Ready'}</span>`
+                ? `<span class="badge-pill badge-neutral font-mono">${state.running ? 'Testing…' : state.report ? 'Not tested' : 'Ready'}</span>`
                 : isFailed
                   ? `<span class="badge-pill badge-rose font-mono">Unreachable</span>`
                   : `<span class="badge-latency ${latencyBadgeClass(avg)} font-mono font-semibold" title="Primary avg · P95 ${(item.overall.p95Ms || avg).toFixed(1)} ms">${avg.toFixed(1)} ms</span>`
@@ -824,25 +862,26 @@
               title="Run quick single-resolver speed test (&lt;1s)" class="btn-retest font-mono">${isRetesting ? 'Testing…' : 'Retest'}</button>
 
             ${canApply
-              ? `<button type="button" data-apply-resolver="${escapeHTML(r.id)}" class="btn-apply ${isActiveDNS ? 'is-active-btn' : ''}" title="${isActiveDNS ? 'Already active on this adapter — click to re-apply' : `Apply ${escapeHTML(r.name)} DNS`}">Apply</button>`
+              ? `<button type="button" data-apply-resolver="${escapeHTML(r.id)}" ${state.running ? 'disabled' : ''} class="btn-apply ${isActiveDNS ? 'is-active-btn' : ''}" title="${isActiveDNS ? 'Already active on this adapter — click to re-apply' : `Apply ${escapeHTML(r.name)} DNS`}">Apply</button>`
               : `<button type="button" data-copy-resolver="${escapeHTML(r.id)}" class="btn-chip font-mono">Endpoints</button>`
             }
 
             ${r.source === 'custom'
-              ? `<button type="button" data-remove-custom="${escapeHTML(r.id)}" title="Remove custom resolver" class="btn-remove">✕</button>`
+              ? `<button type="button" data-remove-custom="${escapeHTML(r.id)}" ${state.running ? 'disabled' : ''} title="Remove custom resolver" class="btn-remove">✕</button>`
               : ''
             }
 
-            <button type="button" data-toggle-row="${escapeHTML(r.id)}" aria-expanded="${expanded ? 'true' : 'false'}" title="Inspect protocol telemetry &amp; endpoints"
+            <button type="button" data-toggle-row="${escapeHTML(r.id)}" aria-expanded="${expanded ? 'true' : 'false'}" aria-label="Details for ${escapeHTML(r.name)}" title="Resolver details"
               class="btn-expand ${expanded ? 'is-open' : ''}">
               ${SVG_CHEVRON}
             </button>
           </div>
         </div>
 
-        ${expanded ? `<div class="drawer-panel px-4 py-3.5 text-xs">${renderExpandedTelemetry(item)}</div>` : ''}
+        ${expanded ? `<div class="drawer-panel px-4 py-3.5 text-xs">${escapeHTML(r.description || endpoint)}
+          <button type="button" class="btn-chip" data-copy-resolver="${escapeHTML(r.id)}">View endpoints</button></div>` : ''}
       </div>`;
-    }).join('');
+    }));
   }
 
   function renderExpandedTelemetry(item) {
@@ -856,7 +895,7 @@
     const protoCards = ['udp', 'doh', 'dot', 'tcp'].map((p) => {
       const pr = protos[p];
       const label = p.toUpperCase();
-      if (!pr) {
+      if (!pr?.combined?.sent) {
         return `<div class="proto-tile proto-tile-empty p-2.5">
           <div class="font-mono text-micro uppercase text-muted">${label}</div>
           <div class="mt-1 font-mono text-xs text-muted">Not tested</div>
@@ -920,7 +959,7 @@
 
       ${item.status === 'skipped'
         ? `<div class="mt-3 subtile px-3 py-2 text-secondary font-mono">Skipped in this test run — no endpoints match your currently enabled transport protocols (e.g., encrypted-only DoH/DoT resolver while testing UDP).</div>`
-        : (o && (o.sent > 0 || o.received > 0) ? `
+        : (o?.sent && !o.received ? `<div class="mt-3 text-rose">No valid replies from ${o.sent} attempts.</div><div class="grid sm:grid-cols-4 gap-2">${protoCards}</div>` : o?.received ? `
       <div class="grid grid-cols-2 sm:grid-cols-6 gap-2.5 mt-3">
         <div class="metric-tile p-2.5">
           <div class="text-micro font-mono uppercase">Cached Avg</div>
@@ -985,9 +1024,11 @@
       const alignCls = alignRight ? 'text-right' : '';
       const ariaSort = sorted ? (state.sortDir === 'desc' ? 'descending' : 'ascending') : 'none';
       const dirHint = sorted ? (state.sortDir === 'desc' ? ' (descending — click to reverse)' : ' (ascending — click to reverse)') : '';
-      return `<th class="py-3 px-2.5 ${alignCls} th-sortable ${extraClass} ${sorted ? 'is-sorted' : ''}" data-sort-col="${colKey}" aria-sort="${ariaSort}" title="Sort by ${escapeHTML(label)}${dirHint}"><span class="inline-flex items-center gap-1">${label}${sorted ? `<span class="${state.sortDir === 'desc' ? 'sort-icon-desc inline-flex' : 'inline-flex'}">${SVG_SORT}</span>` : ''}</span></th>`;
+      return `<th class="py-3 px-2.5 ${alignCls} th-sortable ${extraClass} ${sorted ? 'is-sorted' : ''}" data-sort-col="${colKey}" aria-sort="${ariaSort}" title="Sort by ${colKey}${dirHint}"><button type="button" data-sort-col="${colKey}" class="inline-flex items-center gap-1">${label}${sorted ? `<span class="${state.sortDir === 'desc' ? 'sort-icon-desc inline-flex' : 'inline-flex'}">${SVG_SORT}</span>` : ''}</button></th>`;
     };
-    if (headRow) {
+    const headerKey = [state.sortBy, state.sortDir, ...activeProtos].join('/');
+    if (headRow && headRow.dataset.key !== headerKey) {
+      headRow.dataset.key = headerKey;
       headRow.innerHTML = `
         ${sortTh('#', 'rank', false)}
         <th class="py-3 px-3">Resolver</th>
@@ -1030,7 +1071,7 @@
       return `${pr.combined.avgMs.toFixed(1)} ms`;
     };
 
-    tbody.innerHTML = items.map((item) => {
+    paintRows(tbody, items.map((item) => {
       const r = item.resolver;
       const o = item.overall;
       const isSkipped = item.status === 'skipped';
@@ -1047,7 +1088,7 @@
         <td class="py-3 px-2.5 font-mono text-secondary">${isSkipped ? '—' : isPending ? '·' : String(item.rank).padStart(2, '0')}</td>
         <td class="py-3 px-3">
           <div class="flex items-center gap-1.5">
-            <span class="font-semibold text-primary">${escapeHTML(r.name)}</span>
+            <button type="button" data-toggle-row="${escapeHTML(r.id)}" aria-expanded="${state.expandedIds.has(r.id)}" class="font-semibold text-primary inline-flex items-center gap-1" title="Show protocol details">${SVG_CHEVRON}${escapeHTML(r.name)}</button>
             ${categoryBadgeHTML(r.category, r.deprecated)}
             ${isActiveDNS ? `<span class="badge-pill badge-active-dns font-mono" title="Currently active OS DNS">${SVG_CHECK}<span>Active</span></span>` : ''}
           </div>
@@ -1077,17 +1118,33 @@
           <div class="inline-flex items-center gap-1.5">
             ${compareToggleBtnHTML(r.id, true)}
             <button type="button" data-retest-resolver="${escapeHTML(r.id)}" ${isRetesting || state.running ? 'disabled' : ''} title="Quick single-resolver test (&lt;1s)" class="btn-retest btn-retest-sm font-mono">${isRetesting ? '…' : 'Retest'}</button>
-            ${canApply ? `<button type="button" data-apply-resolver="${escapeHTML(r.id)}" class="btn-apply btn-apply-sm ${isActiveDNS ? 'is-active-btn' : ''}" title="${isActiveDNS ? 'Already active on this adapter — click to re-apply' : `Apply ${escapeHTML(r.name)} DNS`}">Apply</button>` : ''}
+            ${canApply ? `<button type="button" data-apply-resolver="${escapeHTML(r.id)}" ${state.running ? 'disabled' : ''} class="btn-apply btn-apply-sm ${isActiveDNS ? 'is-active-btn' : ''}" title="${isActiveDNS ? 'Already active on this adapter — click to re-apply' : `Apply ${escapeHTML(r.name)} DNS`}">Apply</button>` : ''}
             <button type="button" data-copy-resolver="${escapeHTML(r.id)}" class="btn-chip font-mono" title="Copy DNS addresses &amp; DoH/DoT">Copy</button>
           </div>
         </td>
-      </tr>`;
-    }).join('');
+      </tr>${state.expandedIds.has(r.id) ? `<tr><td colspan="${colSpan}" class="drawer-panel p-3">${renderExpandedTelemetry(item)}</td></tr>` : ''}`;
+    }));
   }
 
   // Handle Live Progress Event
+  let progressFrame = 0;
+  let latestProgress;
+  let rowsChanged = false;
   function handleProgress(p) {
-    if (!p) return;
+    if (!state.running || !p) return;
+    if (latestProgress?.phase === p.phase && p.done < latestProgress.done) return;
+    latestProgress = p;
+    if (p.partial?.length) {
+      state.liveResults = p.partial;
+      rowsChanged = true;
+    }
+    if (!progressFrame) progressFrame = requestAnimationFrame(paintProgress);
+  }
+
+  function paintProgress() {
+    progressFrame = 0;
+    if (!state.running) return;
+    const p = latestProgress;
     $('progressContainer').classList.remove('hidden');
     $('progressPhaseBadge').textContent = (p.phase || 'benchmark').toUpperCase();
     $('progressMessage').textContent = p.message || 'Benchmarking…';
@@ -1097,8 +1154,9 @@
     const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
     $('progressBar').style.width = `${pct}%`;
 
-    if (state.running && Array.isArray(p.partial) && p.partial.length > 0) {
-      state.liveResults = p.partial;
+    $('progressBar').setAttribute('aria-valuenow', String(pct));
+    if (rowsChanged) {
+      rowsChanged = false;
       renderTablesOnly();
     }
   }
@@ -1111,7 +1169,7 @@
       queries: Number($('optQueries').value) || 10,
       timeoutMs: Number($('optTimeout').value) || 2000,
       workers: (state.defaultOptions && state.defaultOptions.workers) || 12,
-      staggerMs: (state.defaultOptions && state.defaultOptions.staggerMs) || 12,
+      staggerMs: state.defaultOptions?.staggerMs ?? 12,
       protocols: protos.length > 0 ? protos : ['udp', 'doh'],
       cachedDomains: (state.settings && state.settings.options && Array.isArray(state.settings.options.cachedDomains) && state.settings.options.cachedDomains.length > 0)
         ? state.settings.options.cachedDomains
@@ -1121,31 +1179,41 @@
     };
   }
 
+  async function cancelBenchmark() {
+    try { await backend.CancelBenchmark(); }
+    catch (err) { showToast('Could not cancel benchmark. ' + (err.message || err), 'error'); }
+  }
+
   // Execute Benchmark
   async function startBenchmark() {
-    if (state.running) return;
-    const isOffline = state.network ? state.network.online === false : navigator.onLine === false;
+    if (state.running || state.refreshing || state.mutating || state.retestingIds.size || !state.network) return;
+    const lockedControls = ['interfaceSelect', 'resetDnsBtn', 'restoreDnsBtn', 'openCustomModalBtn', 'refreshNetBtn'];
+    const isOffline = state.network?.online === false || navigator.onLine === false;
     if (isOffline) {
       showToast('System appears to be offline. Connect to a network before running the benchmark.', 'error');
       return;
     }
     state.running = true;
+    latestProgress = null;
+    state.historyError = '';
+    setExportOpen(false);
+    for (const id of lockedControls) $(id).disabled = true;
     state.liveResults = null;
     $('runBenchmarkBtn').disabled = true;
     $('runBenchmarkBtn').classList.add('opacity-60');
     $('runBtnLabel').textContent = 'Testing DNS…';
     $('cancelBenchmarkBtn').classList.remove('hidden');
     $('progressContainer').classList.remove('hidden');
-    $('progressBar').style.width = '2%';
-    renderTablesOnly();
+    handleProgress({ phase: 'warmup', done: 0, total: 0, message: 'Preparing queries…' });
+    renderResults();
 
     try {
       const opts = collectOptions();
       const report = await backend.RunBenchmark(opts);
       state.liveResults = null;
       state.report = report;
-      renderResults();
-      if (report && report.cancelled) {
+      if (state.historyError) showToast('Benchmark completed but history could not be saved. ' + state.historyError, 'error');
+      else if (report && report.cancelled) {
         showToast('Benchmark stopped — showing partial measurements.', 'info');
       } else if (report) {
         showToast(`Benchmark completed in ${(report.durationMs / 1000).toFixed(1)}s across ${report.results.length} resolvers.`, 'success');
@@ -1155,17 +1223,21 @@
       showToast(`Benchmark failed: ${err.message || err}`, 'error');
     } finally {
       state.running = false;
+      cancelAnimationFrame(progressFrame);
+      progressFrame = 0;
+      rowsChanged = false;
+      for (const id of lockedControls) $(id).disabled = false;
       $('runBenchmarkBtn').disabled = false;
       $('runBenchmarkBtn').classList.remove('opacity-60');
       $('runBtnLabel').textContent = 'Run Speed Test';
       $('cancelBenchmarkBtn').classList.add('hidden');
       $('progressContainer').classList.add('hidden');
-      renderTablesOnly();
+      renderResults();
     }
   }
 
   async function retestResolverById(resolverId) {
-    if (!resolverId || state.running || state.retestingIds.has(resolverId)) return;
+    if (!resolverId || state.running || state.mutating || state.refreshing || state.retestingIds.has(resolverId)) return;
     state.retestingIds.add(resolverId);
     renderTablesOnly();
     if ($('compareModal') && !$('compareModal').classList.contains('hidden')) {
@@ -1243,7 +1315,9 @@
       btn.textContent = 'Verifying…';
     }
     try {
+      const network = state.network;
       const vr = await backend.QuickVerifyCurrentDNS();
+      if (network !== state.network) return null;
       state.verifyResult = vr;
       renderVerifyBadge();
       if (vr && vr.success) {
@@ -1272,26 +1346,14 @@
     }
   }
 
-  function syncResolversAndRecommendation(res, appliedResolverId = null) {
+  function syncAfterDNSChange(res) {
     if (res && Array.isArray(res.resolvers)) {
       state.resolvers = res.resolvers;
     }
-    const rec = state.report && state.report.recommendation;
-    if (rec) {
-      if (rec._origHeadline === undefined) {
-        rec._origHeadline = rec.headline;
-      }
-      const recRes = state.resolvers.find((x) => x.id === rec.resolverId);
-      const activeIPSet = getActiveSystemIPSet();
-      const isRecActive = appliedResolverId
-        ? rec.resolverId === appliedResolverId
-        : Boolean(recRes && isActiveSystemResolver(recRes, activeIPSet));
-      rec.currentIsFastest = isRecActive;
-      rec.headline = isRecActive
-        ? `You're now using ${rec.name} — the fastest resolver on your network`
-        : rec._origHeadline;
-      renderBanners();
-    }
+    state.report = null;
+    state.verifyResult = null;
+    renderBanners();
+    renderCompareDock();
     if ($('compareModal') && !$('compareModal').classList.contains('hidden')) {
       renderCompareModal();
     }
@@ -1299,7 +1361,7 @@
 
   // Apply Resolver or Show Copy Fallback Modal
   async function applyResolverById(resolverId, triggerBtn = null) {
-    if (state.mutating) return;
+    if (state.mutating || state.running || state.refreshing) return;
     state.mutating = true;
     const origLabel = triggerBtn ? triggerBtn.textContent : '';
     if (triggerBtn) {
@@ -1310,12 +1372,13 @@
       const res = await backend.ApplyResolver(resolverId);
       if (res.backup) {
         state.lastBackup = res.backup;
+        renderBackupControl();
       }
       if (res.network) {
         state.network = res.network;
       }
       if (res.success) {
-        syncResolversAndRecommendation(res, resolverId);
+        syncAfterDNSChange(res);
         renderNetwork();
         renderTablesOnly();
         showToast(res.message, 'success');
@@ -1413,13 +1476,14 @@
     const manual = actionRes.manual || { steps: [], command: '' };
     $('manualCommandBox').textContent = manual.command || '—';
     $('manualStepsList').innerHTML = (manual.steps || []).map((s) => `<li>${escapeHTML(s)}</li>`).join('');
-    $('manualFallbackModal').classList.remove('hidden');
+    openDialog($('manualFallbackModal'));
   }
 
   function syncSpeedPresetUI(queries) {
     const q = String(queries || 10);
     if ($('optQueries')) $('optQueries').value = q;
     document.querySelectorAll('#speedPresetGroup .preset-chip').forEach((btn) => {
+      btn.setAttribute('aria-pressed', String(btn.dataset.preset === q));
       btn.classList.toggle('active', btn.dataset.preset === q);
     });
     updateHeroSubStatus();
@@ -1441,12 +1505,14 @@
       const labels = { gaming: 'Gaming', streaming: 'Streaming', developer: 'Developer', custom: 'Custom Domains' };
       if (labels[key]) domainTag = ` · ${labels[key]}`;
     }
-    el.textContent = `${protoLabel} · ${q}q/domain${domainTag} · ${probes}`;
+    el.textContent = state.mode === 'pro' ? `${protoLabel} · ${q} queries per test${domainTag} · ${probes}` : 'Compare DNS speed on this network';
   }
 
   function setMode(mode, persist = true, skipRender = false) {
     state.mode = mode === 'pro' ? 'pro' : 'simple';
     const isPro = state.mode === 'pro';
+    $('modeSimpleBtn').tabIndex = isPro ? -1 : 0;
+    $('modeProBtn').tabIndex = isPro ? 0 : -1;
     $('modeSimpleBtn').classList.toggle('active', !isPro);
     $('modeProBtn').classList.toggle('active', isPro);
     $('modeSimpleBtn').setAttribute('aria-selected', String(!isPro));
@@ -1455,13 +1521,14 @@
     $('proViewSection').classList.toggle('hidden', !isPro);
     $('proConfigBar').classList.toggle('hidden', !isPro);
     updateHeroSubStatus();
-    if (!skipRender) renderTablesOnly();
+    if (!skipRender) renderResults();
     if (persist) persistUiPreferences();
   }
 
   function applyCategoryFilterUI(cat) {
     state.categoryFilter = cat || 'all';
     document.querySelectorAll('#categoryFilterGroup .cat-chip').forEach((el) => {
+      el.setAttribute('aria-pressed', String(el.dataset.cat === state.categoryFilter));
       el.classList.toggle('active', el.dataset.cat === state.categoryFilter);
     });
   }
@@ -1517,6 +1584,15 @@
     syncSpeedPresetUI(opts.queries || 10);
   }
 
+  // Preserve click order across asynchronous Wails writes.
+  let pendingSave = Promise.resolve();
+  function savePreferences(settings) {
+    const snapshot = JSON.parse(JSON.stringify(settings));
+    const write = pendingSave.then(() => backend.SaveSettings(snapshot));
+    pendingSave = write.catch(() => {});
+    return write;
+  }
+
   async function persistUiPreferences() {
     try {
       const updated = {
@@ -1526,10 +1602,9 @@
         sortBy: state.sortBy,
         options: state.settings.options || state.defaultOptions
       };
-      const saved = await backend.SaveSettings(updated);
-      if (saved) state.settings = saved;
-    } catch (_) {
-      // Non-fatal in preview or transient IO issues
+      await savePreferences(updated);
+    } catch (err) {
+      showToast('Could not save preferences. ' + (err.message || err), 'error');
     }
   }
 
@@ -1564,7 +1639,7 @@
 
   function renderUpdateModal(errorMsg = '') {
     const info = state.updateInfo;
-    $('updateCurrentVer').textContent = `v${state.version || '1.5.1'}`;
+    $('updateCurrentVer').textContent = `v${state.version || '1.5.2'}`;
     $('updateLatestVer').textContent = info && info.version ? `v${info.version}` : '—';
 
     const badge = $('updateModalBadge');
@@ -1595,7 +1670,7 @@
       return;
     }
 
-    if (info.htmlUrl) linkEl.href = info.htmlUrl;
+    if (info.htmlUrl?.startsWith('https://github.com/efeartn/Resolv/releases/')) linkEl.href = info.htmlUrl;
     notesEl.textContent = (info.body && info.body.trim()) || 'No changelog summary provided for this release.';
 
     if (!info.isAvailable) {
@@ -1703,7 +1778,7 @@
   }
 
   async function openHistoryModal() {
-    $('historyModal').classList.remove('hidden');
+    openDialog($('historyModal'));
     const container = $('historyListContainer');
     container.innerHTML = '<div class="py-8 text-center text-secondary">Loading history…</div>';
     try {
@@ -1787,7 +1862,7 @@
     $('setCheckIntegrity').checked = o.checkIntegrity !== false;
     $('settingsConfigDir').textContent = state.configDir || 'OS User Config Directory / Resolv';
     syncSettingsDomainModeUI();
-    $('settingsModal').classList.remove('hidden');
+    openDialog($('settingsModal'));
   }
 
   async function saveSettingsForm() {
@@ -1831,7 +1906,7 @@
       }
     };
     try {
-      const saved = await backend.SaveSettings(payload);
+      const saved = await savePreferences(payload);
       if (saved) {
         state.settings = saved;
         if (saved.options) {
@@ -1839,7 +1914,7 @@
           syncOptionsToProBar(saved.options);
         }
       }
-      $('settingsModal').classList.add('hidden');
+      closeDialog($('settingsModal'));
       showToast('Settings saved to persistent config.', 'success');
     } catch (err) {
       showToast(`Failed to save settings: ${err.message || err}`, 'error');
@@ -2021,7 +2096,7 @@
       return;
     }
     renderCompareModal();
-    $('compareModal').classList.remove('hidden');
+    openDialog($('compareModal'));
   }
 
   async function quickTestCompareSelected() {
@@ -2047,10 +2122,10 @@
 
   // DNS Lookup Lab
   function openLookupModal(presetDomain = '') {
-    $('lookupModal').classList.remove('hidden');
+    openDialog($('lookupModal'));
     const input = $('lookupDomainInput');
     if (presetDomain && input) input.value = presetDomain;
-    setTimeout(() => { if (input) input.focus(); }, 25);
+    input?.focus();
   }
 
   function renderLookupResults(resp) {
@@ -2090,7 +2165,7 @@
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex flex-wrap items-center gap-2">
               <span class="font-semibold text-primary">${escapeHTML(r.resolverName)}</span>
-              <span class="font-mono text-[11px] text-muted">${escapeHTML(r.endpoint || '')}</span>
+              <span class="font-mono text-[11px] text-muted">${escapeHTML(r.endpoint || '')}${r.protocol === 'tcp' && resp.protocol === 'udp' ? ' · TCP retry' : ''}</span>
             </div>
             <div class="flex flex-wrap items-center gap-1.5">
               ${r.dnssec ? `<span class="badge-pill badge-emerald font-mono" title="DNSSEC Authenticated Data (AD) bit set">${SVG_CHECK}<span>AD</span></span>` : ''}
@@ -2149,21 +2224,76 @@
 
   async function openExportModal(format) {
     state.currentExportFormat = format;
-    $('exportDropdown').classList.add('hidden');
+    setExportOpen(false);
     try {
+      $('exportMenuBtn').focus();
       const content = await backend.ExportReport(format);
       $('exportModalTitle').textContent = `Export Benchmark Report (${format.toUpperCase()})`;
       $('exportTextarea').value = content;
-      $('exportStatusHint').textContent = `${content.length.toLocaleString()} bytes ready`;
-      $('exportModal').classList.remove('hidden');
+      $('exportStatusHint').textContent = `${new TextEncoder().encode(content).length.toLocaleString()} bytes ready`;
+      openDialog($('exportModal'));
     } catch (err) {
       showToast(`Export error: ${err.message || err}`, 'error');
     }
   }
 
+  const dialogs = [];
+  function syncDialogBackground() {
+    const top = dialogs.at(-1)?.modal;
+    document.body.classList.toggle('has-dialog', !!top);
+    for (const child of document.body.children) {
+      child.inert = !!top && child !== top && child.id !== 'statusToast';
+    }
+  }
+
+  function openDialog(modal) {
+    if (!modal.classList.contains('hidden')) return;
+    setExportOpen(false);
+    const heading = modal.querySelector('h3');
+    heading.id ||= modal.id + 'Heading';
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-labelledby', heading.id);
+    modal.setAttribute('aria-modal', 'true');
+    modal.tabIndex = -1;
+    dialogs.push({ modal, opener: document.activeElement });
+    modal.style.zIndex = 50 + dialogs.length;
+    modal.classList.remove('hidden');
+    syncDialogBackground();
+    (modal.querySelector('#customNameInput, #lookupDomainInput') || modal.querySelector('.modal-close') || modal).focus();
+  }
+
+  function closeDialog(modal) {
+    if (modal.id === 'updateModal' && state.updating) return;
+    const index = dialogs.findIndex((d) => d.modal === modal);
+    if (index < 0) return;
+    const [{ opener }] = dialogs.splice(index, 1);
+    if (modal.contains($('statusToast'))) $('hijackBanner').before($('statusToast'));
+    modal.classList.add('hidden');
+    syncDialogBackground();
+    if (index === dialogs.length) {
+      const target = opener?.isConnected && !opener.disabled && opener.getClientRects().length ? opener : dialogs.at(-1)?.modal || $('runBenchmarkBtn');
+      target.focus({ preventScroll: true });
+    }
+  }
+
+  function setExportOpen(open) {
+    $('exportDropdown').classList.toggle('hidden', !open);
+    $('exportMenuBtn').setAttribute('aria-expanded', String(open));
+    if (open) $('exportDropdown').querySelector('button').focus();
+  }
+
   function bindEvents() {
+    document.querySelector('[role="tablist"]').addEventListener('keydown', (e) => {
+      const modes = { ArrowRight: state.mode !== 'pro', ArrowLeft: state.mode !== 'pro', Home: false, End: true };
+      if (!Object.hasOwn(modes, e.key)) return;
+      e.preventDefault();
+      const tab = $(modes[e.key] ? 'modeProBtn' : 'modeSimpleBtn');
+      tab.click();
+      tab.focus();
+    });
     if (window.runtime && typeof window.runtime.EventsOn === 'function') {
       window.runtime.EventsOn('benchmark:progress', handleProgress);
+      window.runtime.EventsOn('history:error', (error) => { state.historyError = error; });
       window.runtime.EventsOn('update:progress', handleUpdateProgress);
     }
 
@@ -2205,7 +2335,7 @@
     }
 
     const doRefreshNet = async () => {
-      if (state.refreshing) return;
+      if (state.refreshing || state.running || state.mutating) return;
       state.refreshing = true;
       const refreshBtn = $('refreshNetBtn');
       const retryBtn = $('offlineRetryBtn');
@@ -2245,16 +2375,24 @@
     window.addEventListener('keydown', (e) => {
       const tag = (e.target && e.target.tagName) || '';
       const inInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
-      const anyModalOpen = Array.from(document.querySelectorAll('[id$="Modal"]')).some((m) => !m.classList.contains('hidden'));
+      const anyModalOpen = dialogs.length > 0;
+      if (anyModalOpen && e.key === 'Tab') {
+        const modal = dialogs.at(-1).modal;
+        const controls = [...modal.querySelectorAll('a[href],button,input,select,textarea,[tabindex]')]
+          .filter((el) => !el.disabled && el.tabIndex >= 0 && el.getClientRects().length);
+        const index = controls.indexOf(document.activeElement);
+        if (index < 0 || (e.shiftKey ? index === 0 : index === controls.length - 1)) {
+          e.preventDefault();
+          (controls[e.shiftKey ? controls.length - 1 : 0] || modal).focus();
+        }
+        return;
+      }
       const exportOpen = $('exportDropdown') && !$('exportDropdown').classList.contains('hidden');
 
       if (e.key === 'Escape') {
-        let handled = anyModalOpen || exportOpen;
-        document.querySelectorAll('[id$="Modal"]').forEach((m) => {
-          if (m.id === 'updateModal' && state.updating) return;
-          m.classList.add('hidden');
-        });
-        if ($('exportDropdown')) $('exportDropdown').classList.add('hidden');
+        if (anyModalOpen) { e.preventDefault(); closeDialog(dialogs.at(-1).modal); return; }
+        if (exportOpen) { setExportOpen(false); $('exportMenuBtn').focus(); return; }
+        let handled = false;
         if (inInput && e.target.id === 'searchResolverInput') {
           clearTimeout(searchTimer);
           e.target.value = '';
@@ -2264,7 +2402,7 @@
           handled = true;
         }
         if (!handled && state.running) {
-          backend.CancelBenchmark();
+          cancelBenchmark();
         }
         return;
       }
@@ -2300,16 +2438,19 @@
       modal.addEventListener('click', (e) => {
         if (e.target !== modal) return;
         if (modal.id === 'updateModal' && state.updating) return;
-        modal.classList.add('hidden');
+        closeDialog(modal);
       });
     });
 
     $('runBenchmarkBtn').addEventListener('click', startBenchmark);
-    $('cancelBenchmarkBtn').addEventListener('click', () => backend.CancelBenchmark());
+    $('cancelBenchmarkBtn').addEventListener('click', cancelBenchmark);
 
     $('interfaceSelect').addEventListener('change', async (e) => {
       const newId = e.target.value;
       if (!newId) return;
+      if (state.running || state.mutating || state.refreshing) { renderNetwork(); return; }
+      state.refreshing = true;
+      e.target.disabled = true;
       const prevId = (state.network && state.network.active && state.network.active.id) || '';
       try {
         const b = await backend.SelectInterface(newId);
@@ -2320,13 +2461,16 @@
       } catch (err) {
         if (prevId) e.target.value = prevId;
         showToast(`Could not switch interface: ${err.message || err}`, 'error');
+      } finally {
+        state.refreshing = false;
+        e.target.disabled = false;
       }
     });
 
     $('verifyDnsBtn').addEventListener('click', () => verifyCurrentDNS());
 
     $('resetDnsBtn').addEventListener('click', async () => {
-      if (state.mutating) return;
+      if (state.mutating || state.running || state.refreshing) return;
       state.mutating = true;
       const btn = $('resetDnsBtn');
       const orig = btn.textContent;
@@ -2336,12 +2480,13 @@
         const res = await backend.ResetDNS();
         if (res.backup) {
           state.lastBackup = res.backup;
+          renderBackupControl();
         }
         if (res.network) {
           state.network = res.network;
         }
         if (res.success) {
-          syncResolversAndRecommendation(res);
+          syncAfterDNSChange(res);
           renderNetwork();
           renderTablesOnly();
           showToast(res.message, 'success');
@@ -2364,7 +2509,7 @@
 
     if ($('restoreDnsBtn')) {
       $('restoreDnsBtn').addEventListener('click', async () => {
-        if (state.mutating) return;
+        if (state.mutating || state.running || state.refreshing) return;
         state.mutating = true;
         const btn = $('restoreDnsBtn');
         const orig = btn.textContent;
@@ -2372,12 +2517,12 @@
         btn.textContent = 'Restoring…';
         try {
           const res = await backend.RestorePreviousDNS();
-          state.lastBackup = res.backup || null;
+          if (res.success || res.backup) state.lastBackup = res.backup || null;
           if (res.network) {
             state.network = res.network;
           }
           if (res.success) {
-            syncResolversAndRecommendation(res);
+            syncAfterDNSChange(res);
             renderNetwork();
             renderTablesOnly();
             showToast(res.message, 'success');
@@ -2402,7 +2547,7 @@
     }
 
     $('flushCacheBtn').addEventListener('click', async () => {
-      if (state.mutating) return;
+      if (state.mutating || state.running || state.refreshing) return;
       state.mutating = true;
       const btn = $('flushCacheBtn');
       const orig = btn.textContent;
@@ -2451,7 +2596,7 @@
 
     document.body.addEventListener('click', async (e) => {
       if (!e.target.closest('#exportMenuBtn') && !e.target.closest('#exportDropdown')) {
-        $('exportDropdown').classList.add('hidden');
+        setExportOpen(false);
       }
       const extLink = e.target.closest('a[href^="https://"], a[href^="http://"]');
       if (extLink && hasWails() && window.runtime && typeof window.runtime.BrowserOpenURL === 'function') {
@@ -2501,7 +2646,7 @@
       const histApplyBtn = e.target.closest('[data-history-apply]');
       if (histApplyBtn) {
         const id = histApplyBtn.dataset.historyApply;
-        if ($('historyModal')) $('historyModal').classList.add('hidden');
+        if ($('historyModal')) closeDialog($('historyModal'));
         if (id) applyResolverById(id, histApplyBtn);
         return;
       }
@@ -2528,21 +2673,21 @@
       const rmBtn = e.target.closest('[data-remove-custom]');
       if (rmBtn) {
         const rmId = rmBtn.dataset.removeCustom;
-        const list = await backend.RemoveCustomResolver(rmId);
-        state.resolvers = list;
+        if (state.running) return;
+        try { state.resolvers = await backend.RemoveCustomResolver(rmId); }
+        catch (err) { showToast('Could not remove resolver. ' + (err.message || err), 'error'); return; }
+        state.expandedIds.delete(rmId);
+        state.report = null;
         if (state.compareIds.includes(rmId)) {
           state.compareIds = state.compareIds.filter((x) => x !== rmId);
           renderCompareDock();
         }
         if ($('compareModal') && !$('compareModal').classList.contains('hidden')) {
           if (state.compareIds.length < 2) {
-            $('compareModal').classList.add('hidden');
+            closeDialog($('compareModal'));
           } else {
             renderCompareModal();
           }
-        }
-        if (state.report && Array.isArray(state.report.results)) {
-          state.report.results = state.report.results.filter((item) => item.resolver.id !== rmId);
         }
         renderResults();
         showToast('Custom resolver removed.', 'info');
@@ -2667,15 +2812,14 @@
 
     $('openCustomModalBtn').addEventListener('click', () => {
       $('customDnsError').classList.add('hidden');
-      $('customDnsModal').classList.remove('hidden');
-      setTimeout(() => { if ($('customNameInput')) $('customNameInput').focus(); }, 25);
+      openDialog($('customDnsModal'));
     });
-    $('openAboutModalBtn').addEventListener('click', () => $('aboutModal').classList.remove('hidden'));
+    $('openAboutModalBtn').addEventListener('click', () => openDialog($('aboutModal')));
     $('openHistoryModalBtn').addEventListener('click', openHistoryModal);
     $('openSettingsModalBtn').addEventListener('click', openSettingsModal);
     $('openUpdateModalBtn').addEventListener('click', () => {
       $('updateProgressBox').classList.add('hidden');
-      $('updateModal').classList.remove('hidden');
+      openDialog($('updateModal'));
       renderUpdateModal();
       if (!state.updateInfo) {
         checkForUpdates({ silent: false });
@@ -2686,7 +2830,8 @@
     $('installUpdateBtn').addEventListener('click', installUpdateNow);
     $('saveSettingsBtn').addEventListener('click', saveSettingsForm);
     $('clearHistoryBtn').addEventListener('click', async () => {
-      await backend.ClearHistory();
+      try { await backend.ClearHistory(); }
+      catch (err) { showToast('Could not clear history. ' + (err.message || err), 'error'); return; }
       renderHistoryList([]);
       showToast('Benchmark history cleared.', 'info');
     });
@@ -2695,7 +2840,7 @@
       btn.addEventListener('click', () => {
         const id = btn.dataset.closeModal;
         if (id === 'updateModal' && state.updating) return;
-        $(id).classList.add('hidden');
+        closeDialog($(id));
       });
     });
 
@@ -2706,29 +2851,13 @@
       try {
         const resolvers = await backend.AddCustomResolver(name, input);
         state.resolvers = resolvers;
-        if (state.report && Array.isArray(state.report.results)) {
-          const existingIds = new Set(state.report.results.map((item) => item.resolver.id));
-          resolvers.forEach((r) => {
-            if (!existingIds.has(r.id)) {
-              state.report.results.push({
-                resolver: r,
-                rank: state.report.results.length + 1,
-                status: 'pending',
-                primary: '',
-                overall: null,
-                cached: null,
-                uncached: null,
-                protocols: {},
-                dnssec: 'unknown',
-                filtering: { checked: false, blocksAds: false },
-                hijack: { status: 'unknown' }
-              });
-            }
-          });
-        }
+        state.report = null;
+        state.searchQuery = $('searchResolverInput').value = '';
+        applyCategoryFilterUI('all');
+        persistUiPreferences();
         $('customNameInput').value = '';
         $('customEndpointInput').value = '';
-        $('customDnsModal').classList.add('hidden');
+        closeDialog($('customDnsModal'));
         renderResults();
         showToast('Added custom DNS resolver.', 'success');
       } catch (err) {
@@ -2740,18 +2869,24 @@
 
     $('exportMenuBtn').addEventListener('click', (e) => {
       e.stopPropagation();
-      $('exportDropdown').classList.toggle('hidden');
+      setExportOpen($('exportDropdown').classList.contains('hidden'));
     });
     document.querySelectorAll('[data-export]').forEach((btn) => {
       btn.addEventListener('click', () => openExportModal(btn.dataset.export));
     });
     $('copyExportBtn').addEventListener('click', async () => {
-      await copyText($('exportTextarea').value);
-      $('exportStatusHint').textContent = 'Copied to clipboard!';
+      const copied = await copyText($('exportTextarea').value);
+      $('exportStatusHint').textContent = copied ? 'Copied to clipboard!' : 'Copy failed. Select the report and copy manually.';
     });
     $('saveExportFileBtn').addEventListener('click', async () => {
-      const saved = await backend.SaveReport(state.currentExportFormat);
-      if (saved) $('exportStatusHint').textContent = `Saved to ${saved}`;
+      const btn = $('saveExportFileBtn');
+      btn.disabled = true;
+      try {
+        const saved = await backend.SaveReport(state.currentExportFormat);
+        $('exportStatusHint').textContent = saved ? (hasWails() ? 'Saved to ' : 'Download requested for ') + saved : 'Save cancelled.';
+      } catch (err) {
+        $('exportStatusHint').textContent = 'Save failed. ' + (err.message || err);
+      } finally { btn.disabled = false; }
     });
 
     $('copyAddressesBtn').addEventListener('click', async () => {
@@ -2774,8 +2909,9 @@
 
   function applyBootstrap(b) {
     if (!b) return;
-    state.version = b.version || '1.5.1';
+    state.version = b.version || '1.5.2';
     state.configDir = b.configDir || '';
+    state.verifyResult = null;
     state.report = b.lastReport || null;
     state.lastBackup = b.lastBackup || null;
     $('appVersionBadge').textContent = `v${state.version}`;
@@ -2793,6 +2929,7 @@
       if (b.settings.viewMode) setMode(b.settings.viewMode, false, true);
       if (b.settings.categoryFilter) applyCategoryFilterUI(b.settings.categoryFilter);
       if (b.settings.sortBy && $('sortSelect')) {
+        if (state.sortBy !== b.settings.sortBy) state.sortDir = 'asc';
         state.sortBy = b.settings.sortBy;
         $('sortSelect').value = b.settings.sortBy;
       }
@@ -2874,7 +3011,7 @@
       { id: 'cleanbrowsing', name: 'CleanBrowsing Family', category: 'Family', source: 'builtin', description: 'Family filter: blocks adult content and enforces SafeSearch.', ipv4: ['185.228.168.168', '185.228.169.168'], doh: 'https://doh.cleanbrowsing.org/doh/family-filter/', dot: 'family-filter-dns.cleanbrowsing.org' }
     ];
 
-    const buildDemoResult = (r) => {
+    const buildDemoResult = (r, opts) => {
       const bases = {
         'cloudflare': 11.4, 'cloudflare-security': 12.1, 'cloudflare-family': 13.0,
         'quad9': 16.8, 'quad9-ecs': 15.9, 'google': 18.9, 'nextdns': 22.4,
@@ -2883,7 +3020,12 @@
         'adguard': 29.5, 'adguard-family': 31.1, 'opendns': 34.2, 'opendns-family': 35.6,
         'system-dns': 41.6, 'cleanbrowsing': 48.3
       };
-      const base = bases[r.id] || 31.0;
+      const selected = r.source === 'system' && resolvers.find((item) => item.source !== 'system' && item.ipv4?.includes(r.ipv4[0]));
+      const base = bases[selected?.id || r.id] || 31.0;
+      const address = r.ipv4?.[0] || (r.ipv6?.[0] && '[' + r.ipv6[0] + ']');
+      const endpoints = { udp: address && address + ':53', tcp: address && address + ':53', doh: r.doh, dot: r.dot && r.dot + ':853' };
+      const protocols = ['udp','doh','dot','tcp'].filter((p) => endpoints[p] && opts.protocols.includes(p));
+      if (!protocols.length) return { resolver:r, status:'skipped', rank:0, score:Infinity, protocols:{}, dnssec:'unknown', filtering:{checked:false}, hijack:{status:'unknown'} };
       const cachedAvg = +(base * 0.68).toFixed(2);
       const uncachedAvg = +(base * 1.32).toFixed(2);
       const avg = +((cachedAvg + uncachedAvg) / 2).toFixed(2);
@@ -2899,29 +3041,38 @@
         +(cachedAvg * 0.91).toFixed(2), +(uncachedAvg * 1.16).toFixed(2)
       ];
       const blocksAds = r.id === 'adguard' || r.id === 'controld-adblock' || r.id === 'dns4eu-adblock';
+      const n = opts.queries;
+      const stats = (value, count) => ({ sent:count, received:count, avgMs:value, minMs, maxMs, medianMs:value, p95Ms, jitterMs:jitter, lossPct:0 });
+      const results = {};
+      for (const p of protocols) {
+        const factor = {udp:1, doh:1.08, dot:1.1, tcp:1.15}[p];
+        results[p] = { protocol:p, endpoint:endpoints[p], cached:stats(cachedAvg * factor, n),
+          uncached:stats(uncachedAvg * factor, n), combined:{ ...stats(avg * factor, n * 2), samples } };
+      }
+      const primary = protocols[0];
+      const { combined, cached, uncached } = results[primary];
       return {
-        resolver: r,
-        rank: 0,
-        status: 'ok',
-        score: avg + jitter * 0.5,
-        primary: 'udp',
-        overall: { sent: 20, received: 20, avgMs: avg, minMs, maxMs, medianMs: avg, p95Ms, jitterMs: jitter, lossPct: 0, samples },
-        cached: { sent: 10, received: 10, avgMs: cachedAvg, minMs, maxMs: +(cachedAvg * 1.18).toFixed(2), medianMs: cachedAvg, p95Ms: +(cachedAvg * 1.14).toFixed(2), jitterMs: +(jitter * 0.7).toFixed(2), lossPct: 0 },
-        uncached: { sent: 10, received: 10, avgMs: uncachedAvg, minMs: +(uncachedAvg * 0.88).toFixed(2), maxMs, medianMs: uncachedAvg, p95Ms, jitterMs: jitter, lossPct: 0 },
-        protocols: {
-          udp: r.ipv4 ? { protocol: 'udp', endpoint: `${r.ipv4[0]}:53`, cached: { sent: 10, received: 10, avgMs: cachedAvg }, uncached: { sent: 10, received: 10, avgMs: uncachedAvg }, combined: { sent: 20, received: 20, avgMs: avg, p95Ms, maxMs, lossPct: 0, samples } } : undefined,
-          doh: r.doh ? { protocol: 'doh', endpoint: r.doh, cached: { sent: 10, received: 10, avgMs: +(cachedAvg * 1.09).toFixed(2) }, uncached: { sent: 10, received: 10, avgMs: +(uncachedAvg * 1.07).toFixed(2) }, combined: { sent: 20, received: 20, avgMs: +(avg * 1.08).toFixed(2), p95Ms: +(p95Ms * 1.08).toFixed(2), maxMs: +(maxMs * 1.08).toFixed(2), lossPct: 0, samples } } : undefined
-        },
-        dnssec: 'validating',
-        filtering: { checked: true, blocksAds, blockedCount: blocksAds ? 3 : 0, testedCount: 3, method: blocksAds ? 'sinkhole-ip' : 'none' },
-        hijack: { status: 'clean', udpEgress: '172.68.10.12', dohEgress: '172.68.10.19' }
+        resolver:r, rank:0, status:'ok', score:combined.avgMs + jitter * 0.5, primary,
+        overall:combined, cached, uncached, protocols:results,
+        dnssec: opts.checkIntegrity ? 'validating' : 'unknown',
+        filtering: opts.checkIntegrity ? { checked:true, blocksAds, blockedCount:blocksAds ? 3 : 0, testedCount:3, method:blocksAds ? 'sinkhole-ip' : 'none' } : { checked:false },
+        hijack: opts.checkIntegrity && r.doh ? { status:'clean', udpEgress:'172.68.10.12', dohEgress:'172.68.10.19' } : { status:'unknown' }
       };
     };
 
+    function syncDemoNetwork() {
+      demoNet.interfaces[0] = demoNet.active;
+      const system = resolvers.find((item) => item.source === 'system');
+      system.ipv4 = [...demoNet.systemDns];
+      const provider = resolvers.find((item) => item.source === 'builtin' && item.ipv4.includes(system.ipv4[0]));
+      system.doh = provider?.doh;
+      system.dot = provider?.dot;
+    }
+
     let demoBackup = null;
     return {
-      getBootstrap: () => ({ version: '1.5.1', configDir: '~/.config/Resolv (Preview)', network: demoNet, lastBackup: demoBackup, resolvers, settings: demoSettings, defaultOptions: demoSettings.options }),
-      selectInterface: () => ({ version: '1.5.1', configDir: '~/.config/Resolv (Preview)', network: demoNet, lastBackup: demoBackup, resolvers, settings: demoSettings, defaultOptions: demoSettings.options }),
+      getBootstrap: () => ({ lastReport: state.report, version: '1.5.2', configDir: '~/.config/Resolv (Preview)', network: demoNet, lastBackup: demoBackup, resolvers, settings: demoSettings, defaultOptions: demoSettings.options }),
+      selectInterface: () => ({ version: '1.5.2', configDir: '~/.config/Resolv (Preview)', network: demoNet, lastBackup: demoBackup, resolvers, settings: demoSettings, defaultOptions: demoSettings.options }),
       addCustomResolver(name, input) {
         const tokens = String(input || '').split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean);
         if (tokens.length === 0) throw new Error('Enter an IPv4/IPv6 address, a DoH URL (https://…) or a DoT host (tls://…)');
@@ -2957,19 +3108,19 @@
         improvementPct: 72.6,
         message: `Verified ${demoNet.systemDns.join(', ')}: 11.4 ms avg (cached 7.8 ms · uncached 15.0 ms · 0% loss)`
       }),
-      quickTestResolver(id) {
+      quickTestResolver(id, opts) {
         const r = resolvers.find((x) => x.id === id);
         if (!r) throw new Error(`resolver "${id}" not found`);
-        const res = buildDemoResult(r);
+        const res = buildDemoResult(r, { ...opts, queries:2, checkIntegrity:false });
         res.rank = 1;
         return { result: res };
       },
       checkForUpdates: () => ({
-        currentVersion: '1.5.1',
-        version: '1.5.1',
-        tagName: 'v1.5.1',
-        title: 'Resolv v1.5.1',
-        body: '- Scroll-safe modals, active DNS Apply cues, click-to-copy System DNS, and Pro settings separation\n- Fixed cross-provider hijack false positives, offline network refresh, and Markdown export dashes\n- Fixed Compare tie highlighting, Lookup Lab state & wrapping, and POSIX quoting',
+        currentVersion: '1.5.2',
+        version: '1.5.2',
+        tagName: 'v1.5.2',
+        title: 'Resolv v1.5.2',
+        body: '- Safer DNS switching and Undo across adapters\n- More reliable probes, system-only lookups and exports\n- Smoother live results, keyboard navigation and a redesigned website',
         htmlUrl: 'https://github.com/efeartn/Resolv/releases',
         isAvailable: false,
         assetReady: true,
@@ -2983,7 +3134,7 @@
         const built = [];
         for (let i = 0; i < total; i++) {
           if (cancelled) break;
-          built.push(buildDemoResult(resolvers[i]));
+          built.push(buildDemoResult(resolvers[i], opts));
           const partial = [
             ...built.sort((a, b) => a.score - b.score).map((item, idx) => ({ ...item, rank: idx + 1 })),
             ...resolvers.slice(i + 1).map((r, idx) => ({ resolver: r, rank: built.length + idx + 1, status: 'pending', overall: null, protocols: {} }))
@@ -2996,7 +3147,10 @@
               ...built.sort((a, b) => a.score - b.score).map((item, idx) => ({ ...item, rank: idx + 1 })),
               ...resolvers.slice(built.length).map((r, idx) => ({ resolver: r, rank: built.length + idx + 1, status: 'pending', overall: null, protocols: {} }))
             ]
-          : resolvers.map(buildDemoResult).sort((a, b) => a.score - b.score).map((item, idx) => ({ ...item, rank: idx + 1 }));
+          : [...built].sort((a, b) => a.score - b.score).map((item, idx) => ({ ...item, rank: idx + 1 }));
+        const winner = opts.protocols.includes('udp') && !cancelled && results.find((row) => row.resolver.id === 'cloudflare');
+        const baseline = results.find((row) => row.resolver.source === 'system')?.overall?.avgMs;
+        const gain = winner && baseline ? Math.round((1 - winner.overall.avgMs / baseline) * 100) : 0;
         if (!cancelled) {
           demoHistory.unshift({
             id: String(Date.now()),
@@ -3004,29 +3158,30 @@
             adapterName: 'Wi-Fi',
             systemDns: demoNet.systemDns,
             durationMs: 1420,
-            winnerId: 'cloudflare',
-            winnerName: 'Cloudflare',
-            winnerAvgMs: 11.4,
-            improvementPct: 72.6,
+            winnerId: winner?.resolver?.id,
+            winnerName: winner?.resolver?.name,
+            winnerAvgMs: winner?.overall?.avgMs,
+            improvementPct: gain,
             intercepted: false,
-            topResults: results.slice(0, 5).map((r) => ({ name: r.resolver.name, category: r.resolver.category, avgMs: r.overall.avgMs, p95Ms: r.overall.p95Ms, jitterMs: r.overall.jitterMs, lossPct: r.overall.lossPct }))
+            topResults: results.filter((r) => r.overall).slice(0, 5).map((r) => ({ name: r.resolver.name, category: r.resolver.category, avgMs: r.overall.avgMs, p95Ms: r.overall.p95Ms, jitterMs: r.overall.jitterMs, lossPct: r.overall.lossPct }))
           });
         }
         return {
-          version: '1.5.1',
+          version: '1.5.2',
           durationMs: 1420,
           options: opts,
           results,
-          recommendation: {
+          recommendation: cancelled || !opts.protocols.includes('udp') ? null : {
             resolverId: 'cloudflare',
             name: 'Cloudflare',
             avgMs: 11.4,
-            currentAvgMs: 41.6,
-            improvementPct: 72.6,
-            headline: 'Cloudflare is 73% faster than your current DNS',
+            currentAvgMs: baseline,
+            improvementPct: gain,
+            currentIsFastest: gain <= 0,
+            headline: gain > 0 ? 'Cloudflare is ' + gain + '% faster than your current DNS' : 'Your current DNS is already the fastest option',
             detail: 'Average 11.4 ms · P95 17.4 ms · jitter 1.6 ms · 0% packet loss · Privacy'
           },
-          network: { checked: true, intercepted: false, hijackedCount: 0, summary: 'No DNS interception or tampering detected.' },
+          network: { checked: !cancelled && opts.checkIntegrity, intercepted: false, hijackedCount: 0, summary: 'No DNS interception or tampering detected.' },
           cancelled
         };
       },
@@ -3037,6 +3192,7 @@
         demoNet.systemDns = r.ipv4;
         demoNet.active.dns = r.ipv4;
         demoNet.active.dnsManual = true;
+        syncDemoNetwork();
         return { success: true, message: `Applied ${r.name} (${r.ipv4.join(', ')}) to Wi-Fi and flushed DNS cache.`, addresses: r.ipv4, network: demoNet, backup: demoBackup, resolvers };
       },
       resetDNS() {
@@ -3044,6 +3200,7 @@
         demoNet.systemDns = ['192.168.1.1'];
         demoNet.active.dns = ['192.168.1.1'];
         demoNet.active.dnsManual = false;
+        syncDemoNetwork();
         return { success: true, message: 'Reset Wi-Fi to automatic (DHCP) DNS and flushed resolver cache.', network: demoNet, backup: demoBackup, resolvers };
       },
       restorePreviousDNS() {
@@ -3054,11 +3211,13 @@
           demoNet.systemDns = [...b.addresses];
           demoNet.active.dns = [...b.addresses];
           demoNet.active.dnsManual = true;
+          syncDemoNetwork();
           return { success: true, message: `Restored previous static DNS (${b.addresses.join(', ')}) on Wi-Fi.`, addresses: b.addresses, network: demoNet, backup: null, resolvers };
         }
         demoNet.systemDns = ['192.168.1.1'];
         demoNet.active.dns = ['192.168.1.1'];
         demoNet.active.dnsManual = false;
+        syncDemoNetwork();
         return { success: true, message: 'Restored Wi-Fi to previous automatic (DHCP) DNS.', network: demoNet, backup: null, resolvers };
       },
       lookupDomain(req) {
@@ -3067,7 +3226,7 @@
         const proto = String(req.protocol || 'udp').toLowerCase();
         const scope = Array.isArray(req.resolverIds) && req.resolverIds[0] ? req.resolverIds[0] : 'key';
         let samplePool = resolvers.slice(0, 6);
-        if (scope === 'system') samplePool = resolvers.filter((r) => r.source === 'system' || r.source === 'gateway');
+        if (scope === 'system') samplePool = resolvers.filter((r) => r.source === 'system');
         else if (scope === 'all') samplePool = resolvers;
         const fmtEndpoint = (r) => {
           if (proto === 'doh') return r.doh || '';
@@ -3095,10 +3254,23 @@
         if (!r || !Array.isArray(r.results)) return '';
         if (fmt === 'json') return JSON.stringify(r, null, 2);
         const f = (v) => (typeof v === 'number' ? v.toFixed(2) : '—');
-        if (fmt === 'csv') return 'rank,name,category,avg_ms,p95_ms,cached_ms,uncached_ms,jitter_ms,loss_pct,blocks_ads\n' +
-          r.results.map((s) => `${s.rank},${s.resolver.name},${s.resolver.category},${s.overall ? s.overall.avgMs : ''},${s.overall ? s.overall.p95Ms : ''},${s.cached ? s.cached.avgMs : ''},${s.uncached ? s.uncached.avgMs : ''},${s.overall ? s.overall.jitterMs : ''},${s.overall ? s.overall.lossPct : ''},${Boolean(s.filtering && s.filtering.blocksAds)}`).join('\n');
+        if (fmt === 'csv') {
+          const columns = 'rank,name,category,source,address,doh,dot,status,primary_protocol,avg_ms,min_ms,max_ms,median_ms,p95_ms,jitter_ms,loss_pct,cached_avg_ms,uncached_avg_ms,udp_avg_ms,tcp_avg_ms,doh_avg_ms,dot_avg_ms,dnssec,blocks_ads,hijack_status,udp_egress,doh_egress,sent,received,cancelled';
+          const quote = (v) => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+          return [columns, ...r.results.map((s) => {
+            const o = s.overall || {};
+            const resolver = s.resolver;
+            const name = /^[=+@-]/.test(resolver.name.trim()) ? "'" + resolver.name : resolver.name;
+            return [s.rank, name, resolver.category, resolver.source, resolver.ipv4?.[0] || resolver.ipv6?.[0],
+              resolver.doh, resolver.dot, s.status, s.primary, o.avgMs, o.minMs, o.maxMs, o.medianMs, o.p95Ms,
+              o.jitterMs, o.lossPct, s.cached?.avgMs, s.uncached?.avgMs,
+              ...['udp','tcp','doh','dot'].map((p) => s.protocols?.[p]?.combined?.avgMs), s.dnssec || 'unknown',
+              s.filtering?.checked ? s.filtering.blocksAds : '', s.hijack?.status || 'unknown',
+              s.hijack?.udpEgress, s.hijack?.dohEgress, o.sent || 0, o.received || 0, r.cancelled].map(quote).join(',');
+          })].join('\n');
+        }
         return `# Resolv Benchmark Report\n\n| # | Resolver | Category | Avg (ms) | P95 | Cached | Uncached | Jitter | Loss | AdBlock |\n|---:|---|---|---:|---:|---:|---:|---:|---:|---|\n` +
-          r.results.map((s) => `| ${s.rank} | ${s.resolver.name} | ${s.resolver.category} | **${s.overall ? f(s.overall.avgMs) : s.status}** | ${s.overall ? f(s.overall.p95Ms) : '—'} | ${s.cached ? f(s.cached.avgMs) : '—'} | ${s.uncached ? f(s.uncached.avgMs) : '—'} | ${s.overall ? f(s.overall.jitterMs) : '—'} | ${s.overall ? `${s.overall.lossPct}%` : '—'} | ${s.filtering && s.filtering.blocksAds ? 'Yes' : 'No'} |`).join('\n');
+          r.results.map((s) => `| ${s.rank} | ${s.resolver.name} | ${s.resolver.category} | **${s.overall ? f(s.overall.avgMs) : s.status}** | ${s.overall ? f(s.overall.p95Ms) : '—'} | ${s.cached ? f(s.cached.avgMs) : '—'} | ${s.uncached ? f(s.uncached.avgMs) : '—'} | ${s.overall ? f(s.overall.jitterMs) : '—'} | ${s.overall ? `${s.overall.lossPct}%` : '—'} | ${s.filtering?.checked ? (s.filtering.blocksAds ? 'Yes' : 'No') : '—'} |`).join('\n');
       }
     };
   })();

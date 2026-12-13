@@ -40,3 +40,14 @@ func TestWinStringSliceUnmarshalJSON(t *testing.T) {
 		t.Fatalf("array DNS mismatch: %+v", rows[1].DNS)
 	}
 }
+
+func TestVPNRoutePrecedence(t *testing.T) {
+	info, err := windowsAdapters(&Info{}, []winAdapter{
+		{Index: 1, Hardware: true, IPv4: winStringSlice{"10.0.0.2"}, Metric: 200, Gateway: "10.0.0.1"},
+		{Index: 2, Virtual: true, IPv4: winStringSlice{"10.8.0.1"}, Metric: 2, Gateway: "0.0.0.0"},
+		{Index: 3, IPv4: winStringSlice{"169.254.0.1"}, Gateway: "10.1.1.1"},
+	})
+	if err != nil || len(info.Interfaces) != 2 || info.Active.ID != "2" {
+		t.Fatal(info, err)
+	}
+}

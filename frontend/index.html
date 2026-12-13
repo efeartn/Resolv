@@ -18,7 +18,7 @@
         <img src="icon.svg" alt="Resolv" class="w-8 h-8 rounded-lg border-hairline" />
         <div class="flex items-center gap-1.5 sm:gap-2">
           <span class="font-semibold tracking-tight text-primary text-[15px]">Resolv</span>
-          <span id="appVersionBadge" class="tag-version font-mono">v1.5.1</span>
+          <span id="appVersionBadge" class="tag-version font-mono">v1.5.2</span>
           <span id="elevatedBadge" class="hidden tag-admin font-mono" title="Running with Administrator / Root privileges">Admin</span>
           <span id="offlineBadge" class="hidden tag-offline font-mono" title="No active network route detected">Offline</span>
         </div>
@@ -27,13 +27,13 @@
       <!-- Mode Switcher & Header Utility Strip -->
       <div class="flex items-center gap-1.5 sm:gap-2">
         <div class="mode-track inline-flex items-center p-0.5 rounded-lg text-xs" role="tablist" aria-label="Interface Mode">
-          <button id="modeSimpleBtn" type="button" data-mode="simple" role="tab" aria-selected="true"
+          <button id="modeSimpleBtn" aria-controls="simpleViewSection" type="button" data-mode="simple" role="tab" aria-selected="true"
             class="mode-tab active px-2.5 py-1.5 rounded-md font-medium flex items-center gap-1.5 whitespace-nowrap"
             title="Simple View (Alt+1)">
             <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
             <span>Simple View</span>
           </button>
-          <button id="modeProBtn" type="button" data-mode="pro" role="tab" aria-selected="false"
+          <button id="modeProBtn" aria-controls="proViewSection" type="button" data-mode="pro" role="tab" aria-selected="false"
             class="mode-tab px-2.5 py-1.5 rounded-md font-medium flex items-center gap-1.5 whitespace-nowrap"
             title="Pro Telemetry Matrix (Alt+2)">
             <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 14l4-4 4 4 5-6"/></svg>
@@ -58,7 +58,7 @@
         </button>
 
         <div class="relative">
-          <button id="exportMenuBtn" type="button" disabled class="tool-btn flex items-center gap-1.5 whitespace-nowrap" title="Export Benchmark Report">
+          <button id="exportMenuBtn" aria-expanded="false" aria-controls="exportDropdown" type="button" disabled class="tool-btn flex items-center gap-1.5 whitespace-nowrap" title="Export Benchmark Report">
             <svg class="w-3.5 h-3.5 text-cyan shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
             <span class="hidden lg:inline">Export</span>
           </button>
@@ -97,7 +97,7 @@
   <main class="container-app py-5 flex-1 flex flex-col gap-3.5">
 
     <!-- Offline / OS Warning Banner -->
-    <section id="offlineBanner" class="hidden banner-warn px-4 py-3 text-xs flex items-center justify-between gap-3">
+    <section id="offlineBanner" role="status" class="hidden banner-warn px-4 py-3 text-xs flex items-center justify-between gap-3">
       <div class="flex items-center gap-2.5 text-amber-soft">
         <svg class="w-4 h-4 text-amber shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
         <span id="offlineBannerText">No active network connection detected. Connect to Wi-Fi or Ethernet and click Refresh.</span>
@@ -145,7 +145,7 @@
                 <span id="dnsModeBadge" class="badge-mode font-mono">Auto</span>
               </div>
             </div>
-            <div id="currentDnsValue" class="mt-1 text-sm font-mono font-semibold text-emerald truncate clickable-copy" title="Click to copy active system DNS addresses">—</div>
+            <button type="button" id="currentDnsValue" class="mt-1 text-sm font-mono font-semibold text-emerald truncate clickable-copy" title="Click to copy active system DNS addresses">—</button>
             <div class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px]">
               <button id="verifyDnsBtn" type="button" class="action-link text-emerald">Verify Speed</button>
               <span class="text-divider">·</span>
@@ -250,14 +250,14 @@
           <span id="progressCount" class="font-mono text-secondary">0 / 0</span>
         </div>
         <div class="progress-track">
-          <div id="progressBar" class="progress-fill" style="width: 0%"></div>
+          <div id="progressBar" role="progressbar" aria-label="Benchmark progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" class="progress-fill" style="width: 0%"></div>
         </div>
       </div>
     </section>
 
     <!-- Status / Action Toast Banner -->
     <div id="statusToast" class="hidden toast-banner px-4 py-3 text-xs flex items-center justify-between gap-3">
-      <div id="statusToastText" class="font-medium"></div>
+      <div id="statusToastText" role="status" aria-atomic="true" class="font-medium"></div>
       <button id="statusToastClose" type="button" class="action-link font-mono text-xs shrink-0">Dismiss</button>
     </div>
 
@@ -269,7 +269,7 @@
         </div>
         <div class="flex-1">
           <div class="flex items-center gap-2">
-            <h2 class="text-sm font-semibold text-rose-soft">ISP DNS Hijacking / Transparent Proxy Detected</h2>
+            <h2 class="text-sm font-semibold text-rose-soft">Possible DNS interception</h2>
             <span id="hijackCountBadge" class="badge-rose font-mono badge-tiny"></span>
           </div>
           <p id="hijackSummaryText" class="mt-1 text-xs text-rose-muted leading-relaxed"></p>
@@ -356,15 +356,15 @@
     </section>
 
     <!-- SIMPLE VIEW: Ranking List with Bullet Range Gauges & Sparklines -->
-    <section id="simpleViewSection" class="flex-1 flex flex-col gap-2">
+    <section id="simpleViewSection" role="tabpanel" aria-labelledby="modeSimpleBtn" class="flex-1 flex flex-col gap-2">
       <div id="simpleListContainer" class="flex flex-col gap-2"></div>
     </section>
 
     <!-- PRO / TELEMETRY VIEW: Full Protocol & Security Matrix -->
-    <section id="proViewSection" class="hidden flex-1">
+    <section id="proViewSection" role="tabpanel" aria-labelledby="modeProBtn" class="hidden flex-1">
       <div class="panel overflow-hidden">
         <div class="overflow-x-auto">
-          <table class="pro-table w-full text-left border-collapse text-xs">
+          <table aria-label="Resolver telemetry" class="pro-table w-full text-left border-collapse text-xs">
             <thead>
               <tr id="proTableHeadRow" class="pro-thead font-mono text-micro uppercase">
                 <th class="py-3 px-3">#</th>
@@ -432,7 +432,7 @@
             Enter comma-separated IPv4 addresses, IPv6 addresses, a DoH URL (<code class="text-primary">https://…</code>), or a DoT hostname (<code class="text-primary">tls://…</code>).
           </p>
         </div>
-        <div id="customDnsError" class="hidden banner-danger px-3 py-2 text-rose-soft"></div>
+        <div id="customDnsError" role="alert" class="hidden banner-danger px-3 py-2 text-rose-soft"></div>
         <div class="flex items-center justify-end gap-2 pt-2 shrink-0">
           <button type="button" data-close-modal="customDnsModal" class="btn-secondary">Cancel</button>
           <button type="submit" class="btn-primary btn-sm">Add Resolver</button>
@@ -504,7 +504,7 @@
       </div>
       <textarea id="exportTextarea" readonly class="code-area mt-3 w-full flex-1 font-mono text-[11px]"></textarea>
       <div class="mt-4 flex items-center justify-between gap-2">
-        <span id="exportStatusHint" class="text-secondary font-mono"></span>
+        <span id="exportStatusHint" role="status" class="text-secondary font-mono"></span>
         <div class="flex items-center gap-2">
           <button id="copyExportBtn" type="button" class="btn-secondary">Copy to Clipboard</button>
           <button id="saveExportFileBtn" type="button" class="btn-primary btn-sm">Save to File…</button>
@@ -521,7 +521,7 @@
           <img src="icon.svg" alt="Resolv" class="w-9 h-9 rounded-xl border-hairline" />
           <div>
             <h3 class="text-sm font-semibold text-primary">Resolv</h3>
-            <p id="aboutVersionArch" class="font-mono text-[11px] text-secondary">v1.5.1 · Cross-Platform Portable App</p>
+            <p id="aboutVersionArch" class="font-mono text-[11px] text-secondary">v1.5.2 · Cross-Platform Portable App</p>
           </div>
         </div>
         <button type="button" data-close-modal="aboutModal" class="modal-close" aria-label="Close">✕</button>
@@ -576,7 +576,7 @@
       <div class="mt-4 grid grid-cols-2 gap-2.5 shrink-0">
         <div class="subtile px-3 py-2">
           <div class="text-micro font-mono uppercase">Installed Version</div>
-          <div id="updateCurrentVer" class="mt-0.5 font-mono text-sm font-semibold text-primary">v1.5.1</div>
+          <div id="updateCurrentVer" class="mt-0.5 font-mono text-sm font-semibold text-primary">v1.5.2</div>
         </div>
         <div class="subtile px-3 py-2">
           <div class="text-micro font-mono uppercase">Latest on GitHub</div>
@@ -838,7 +838,7 @@
         </div>
       </form>
 
-      <div id="lookupStatusMeta" class="mt-3 text-[11px] font-mono text-secondary shrink-0">
+      <div id="lookupStatusMeta" role="status" class="mt-3 text-[11px] font-mono text-secondary shrink-0">
         Enter a domain and click Run Query to inspect live wire answers across providers.
       </div>
 

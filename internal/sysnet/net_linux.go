@@ -71,15 +71,19 @@ func detect(ctx context.Context) (*Info, error) {
 					continue
 				}
 				switch typ {
-				case "loopback", "bridge", "tun", "veth", "dummy", "wifi-p2p", "macvlan":
+				case "loopback", "veth", "dummy", "wifi-p2p":
 					continue
+				case "bridge", "tun", "macvlan":
+					if dev != defDev {
+						continue
+					}
 				}
 				iface := Adapter{
 					ID: dev, Name: conn, Device: dev, Connection: conn,
 					Kind: nmKind(typ), IPv4: ip4Map[dev],
 				}
 				iface.DNS = nmDeviceDNS(ctx, dev)
-				iface.DNSManual = nmConnManual(ctx, conn)
+				iface.DNSManual, iface.DNSReadError = nmConnManual(ctx, conn)
 				if dev == defDev {
 					iface.Gateway = gateway
 				}
@@ -88,13 +92,24 @@ func detect(ctx context.Context) (*Info, error) {
 		}
 	}
 
-	if len(info.Interfaces) == 0 && defDev != "" {
+	foundDefault := false
+	for _, a := range info.Interfaces {
+		if a.Device == defDev {
+			foundDefault = true
+		}
+	}
+	if !foundDefault && defDev != "" {
 		iface := Adapter{ID: defDev, Name: defDev, Device: defDev, Gateway: gateway, IPv4: ip4Map[defDev]}
 		if _, err := os.Stat("/sys/class/net/" + defDev + "/wireless"); err == nil {
 			iface.Kind = "wifi"
 		}
 		if resolvedActive {
+			info.Backend = "resolvectl"
 			iface.DNS = resolvectlLinkDNS(ctx, defDev)
+		} else {
+			info.Backend = "none"
+			iface.DNSReadError = true
+			info.Warnings = append(info.Warnings, "The default interface is unmanaged. Configure its DNS manually.")
 		}
 		info.Interfaces = append(info.Interfaces, iface)
 	}
@@ -179,6 +194,10 @@ func parseIPv4AddrOutput(out string) map[string][]string {
 func parseIPRouteDefault(out string) (dev, gw string) {
 	for _, line := range strings.Split(out, "\n") {
 		f := strings.Fields(line)
+		if len(f) == 0 || f[0] != "default" || strings.Contains(line, "linkdown") {
+			continue
+		}
+		dev, gw = "", ""
 		for i := 0; i+1 < len(f); i++ {
 			switch f[i] {
 			case "via":
@@ -195,7 +214,7 @@ func parseIPRouteDefault(out string) (dev, gw string) {
 			return dev, gw
 		}
 	}
-	return dev, gw
+	return "", ""
 }
 
 // defaultRoute reads /proc/net/route (no external tools needed), falling
@@ -210,7 +229,14 @@ func defaultRoute(ctx context.Context) (dev, gw string) {
 			if len(fl) < 8 || fl[1] != "00000000" || fl[7] != "00000000" {
 				continue
 			}
-			metric, _ := strconv.ParseInt(fl[6], 10, 64)
+			flags, err := strconv.ParseUint(fl[3], 16, 32)
+			if err != nil || flags&1 == 0 || flags&0x200 != 0 {
+				continue
+			}
+			metric, err := strconv.ParseInt(fl[6], 10, 64)
+			if err != nil {
+				continue
+			}
 			if best >= 0 && metric >= best {
 				continue
 			}
@@ -291,10 +317,10 @@ func nmDeviceDNS(ctx context.Context, dev string) []string {
 	return dns
 }
 
-func nmConnManual(ctx context.Context, conn string) bool {
+func nmConnManual(ctx context.Context, conn string) (manual, readError bool) {
 	out, err := run(ctx, "nmcli", "-t", "-f", "ipv4.dns,ipv4.ignore-auto-dns,ipv6.dns,ipv6.ignore-auto-dns", "connection", "show", "id", conn)
-	if err != nil {
-		return false
+	if err != nil || out == "" {
+		return false, true
 	}
 	for _, line := range strings.Split(out, "\n") {
 		f := splitTerse(line)
@@ -305,15 +331,15 @@ func nmConnManual(ctx context.Context, conn string) bool {
 		switch f[0] {
 		case "ipv4.dns", "ipv6.dns":
 			if v != "" && v != "--" {
-				return true
+				return true, false
 			}
 		case "ipv4.ignore-auto-dns", "ipv6.ignore-auto-dns":
 			if v == "yes" {
-				return true
+				return true, false
 			}
 		}
 	}
-	return false
+	return false, false
 }
 
 func resolvectlLinkDNS(ctx context.Context, dev string) []string {
@@ -363,7 +389,7 @@ func nonLoopback(in []string) []string {
 // pkexec authentication prompt.
 func runPrivileged(ctx context.Context, script string) error {
 	_, err := run(ctx, "/bin/sh", "-c", script)
-	if err == nil || isElevated() {
+	if err == nil || isElevated() || ctx.Err() != nil {
 		return err
 	}
 	if !have("pkexec") {

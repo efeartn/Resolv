@@ -3,6 +3,20 @@
 All notable changes to **Resolv** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.5.2] - 2026-12-13
+
+### Fixed
+- Resolv checks the selected adapter again and saves its previous DNS settings before applying changes. Cancelling the administrator prompt preserves the previous Undo record.
+- System-only lookups stay on the configured DNS server. Lookup Lab retries truncated UDP replies over TCP and identifies the fallback.
+- Incomplete DNSSEC, filtering, and interception probes now produce more cautious verdicts. Cancelled benchmarks and encrypted-only results no longer recommend switching to a plain DNS address.
+- JSON, CSV, and Markdown exports distinguish missing latency samples from measured zeroes. Concurrent retests preserve reports already being exported.
+
+### Improved
+- Improved adapter selection for VPNs, IPv6-only networks, and disconnected interfaces across Windows, macOS, and Linux.
+- Reduced live benchmark rendering work, added keyboard navigation and dialog focus handling, and moved detailed protocol results into Pro Telemetry.
+- Hardened configuration writes, release checksum validation, download cancellation, and macOS update recovery.
+- Redesigned the [Resolv website](https://efeartn.github.io/Resolv/) with interactive sample results and platform-specific download verification commands.
+
 ## [v1.5.1] - 2026-12-10
 
 ### Improved

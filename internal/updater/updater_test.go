@@ -157,3 +157,48 @@ func TestCheckForUpdatesFromEndpointAndVerify(t *testing.T) {
 		t.Fatalf("expected rate-limit error on HTTP 429")
 	}
 }
+
+func TestRejectMalformedManifestAndCancelledDownload(t *testing.T) {
+	sum := sha256.Sum256([]byte("abc"))
+	digest := hex.EncodeToString(sum[:])
+	name := PlatformArtifactName()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/bad":
+			fmt.Fprintf(w, "%s  %s", strings.Repeat("z", 64), name)
+		case "/duplicate":
+			fmt.Fprintf(w, "%s  %s\n%s  %s", digest, name, digest, name)
+		case "/draft":
+			_ = json.NewEncoder(w).Encode(ghRelease{TagName: "v3.0.0", Draft: true})
+		default:
+			_, _ = w.Write([]byte("abc"))
+		}
+	}))
+	defer srv.Close()
+	for _, path := range []string{"/bad", "/duplicate"} {
+		if _, err := fetchChecksumFromURL(t.Context(), srv.URL+path, name, srv.Client()); err == nil {
+			t.Fatal(path)
+		}
+	}
+	if _, err := checkForUpdatesFromEndpoint(t.Context(), srv.URL+"/draft", "1.0.0", srv.Client()); err == nil {
+		t.Fatal("accepted draft")
+	}
+	dir := t.TempDir()
+	info := ReleaseInfo{AssetName: name, AssetURL: srv.URL, SHA256: digest, AssetSize: 4}
+	if _, err := VerifyAndDownload(t.Context(), &info, dir, srv.Client(), nil); err == nil {
+		t.Fatal("size ignored")
+	}
+	info.AssetSize = 3
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if _, err := VerifyAndDownload(ctx, &info, dir, srv.Client(), func(p UpdateProgress) {
+		if p.Phase == "verifying" {
+			cancel()
+		}
+	}); err == nil {
+		t.Fatal("cancel ignored")
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Fatal(entries)
+	}
+}

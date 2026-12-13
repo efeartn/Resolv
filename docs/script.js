@@ -8,42 +8,30 @@
   const LATEST_URL = `https://github.com/${REPO}/releases/latest/download`;
   const $ = (id) => document.getElementById(id);
 
-  const PLATFORM_ASSETS = {
-    windows: {
-      card: 'windows',
-      verifyTab: 'windows',
-      label: 'Download for Windows',
-      file: 'resolv-windows-amd64.exe',
-      meta: 'Windows 10/11 (x64) · Portable .exe · SHA-256 verified'
-    },
-    macos: {
-      card: 'macos',
-      verifyTab: 'macos',
-      label: 'Download for macOS',
-      file: 'resolv-macos-universal.zip',
-      meta: 'macOS 12+ Universal (Apple Silicon + Intel) · .app bundle'
-    },
-    'linux-amd64': {
-      card: 'linux-amd64',
-      verifyTab: 'linux',
-      label: 'Download for Linux x64',
-      file: 'resolv-linux-amd64',
-      meta: 'Linux x86_64 · Wayland & X11 · Portable binary'
-    },
-    'linux-arm64': {
-      card: 'linux-arm64',
-      verifyTab: 'linux',
-      label: 'Download for Linux ARM64',
-      file: 'resolv-linux-arm64',
-      meta: 'Linux ARM64 (aarch64) · Wayland & X11 · Portable binary'
-    }
+  const builds = {
+    windows: ['Windows', 'resolv-windows-amd64.exe'],
+    macos: ['macOS', 'resolv-macos-universal.zip'],
+    'linux-amd64': ['Linux x64', 'resolv-linux-amd64'],
+    'linux-arm64': ['Linux ARM64', 'resolv-linux-arm64']
   };
 
-  const VERIFY_COMMANDS = {
-    windows: `# Verify SHA-256 checksum in PowerShell, then launch directly\nGet-FileHash .\\resolv-windows-amd64.exe -Algorithm SHA256\n.\\resolv-windows-amd64.exe`,
-    macos: `# Extract, clear Gatekeeper quarantine on unsigned CI build, and verify SHA-256\nshasum -a 256 -c SHA256SUMS.txt --ignore-missing\nxattr -cr /Applications/Resolv.app`,
-    linux: `# Verify SHA-256 checksum, mark executable, and run (requires libwebkit2gtk-4.1-0)\nsha256sum -c SHA256SUMS.txt --ignore-missing\nchmod +x resolv-linux-amd64 && ./resolv-linux-amd64`
-  };
+  // Static signal contours. No animation loop or resize listeners.
+  function drawSignal() {
+    const paths = [];
+    for (let i = 0; i < 42; i++) {
+      const y = i * 4;
+      paths.push(`<path opacity="${(1 - i / 48).toFixed(2)}" d="M-10 ${150+y}
+        C 125 ${104+1.9*y}, 250 ${355-y*.45}, 475 ${330+y}
+        S 925 ${480-y}, 1140 ${292+y*.45}
+        S 1340 ${130+1.65*y}, 1460 ${156+y}"/>`);
+    }
+    $('signal').innerHTML = `<defs>
+      <linearGradient id="fade">
+        <stop stop-color="#45d6a2" stop-opacity=".86"/><stop offset=".34" stop-color="#43e8b4" stop-opacity="0"/>
+        <stop offset=".66" stop-color="#43e8b4" stop-opacity="0"/><stop offset="1" stop-color="#45d6a2" stop-opacity=".86"/>
+      </linearGradient>
+    </defs><g stroke="url(#fade)" stroke-width="1.2" stroke-dasharray=".2 5.3">${paths.join('')}</g>`;
+  }
 
   const PREVIEW_ROWS = [
     {
@@ -198,7 +186,7 @@
 
   const LOOKUP_SAMPLES = {
     cloudflare: {
-      meta: 'cloudflare.com · A over UDP :53 · 6 resolved · DNSSEC AD verified',
+      meta: 'cloudflare.com · A over UDP :53 · 4 resolved · AD set on 3 replies',
       rows: [
         { name: 'Current System DNS', endpoint: '192.168.1.1:53', ad: false, status: 'ok', badge: 'NOERROR', ms: 38.4, answers: [{ val: '104.16.132.229', ttl: '300s' }, { val: '104.16.133.229', ttl: '300s' }] },
         { name: 'Cloudflare', endpoint: '1.1.1.1:53', ad: true, status: 'ok', badge: 'NOERROR', ms: 9.8, answers: [{ val: '104.16.132.229', ttl: '300s' }, { val: '104.16.133.229', ttl: '300s' }] },
@@ -226,377 +214,167 @@
     }
   };
 
-  const state = {
-    category: 'all',
-    sortBy: 'rank',
-    sortDir: 'asc',
-    lookupSample: 'cloudflare'
-  };
+  const panel = $('previewPanel');
+  const rows = PREVIEW_ROWS.sort((a, b) => a.avgMs - b.avgMs);
+  let sort = 'avgMs';
+  let direction = 1;
+  let category = 'All';
+  let sample = 'cloudflare';
 
-  function latencyClass(ms) {
-    if (ms < 20) return 'badge-emerald';
-    if (ms <= 60) return 'badge-amber';
-    return 'badge-rose';
+  function trace(values) {
+    const points = values.map((v, i) => [i * 11 + 1, 24 - v / Math.max(...values) * 22].join(','));
+    return `<svg class="trace" viewBox="0 0 102 26" aria-hidden="true"><polyline points="${points.join(' ')}"/></svg>`;
   }
 
-  function latencyColor(ms) {
-    if (ms < 20) return '#10b981';
-    if (ms <= 60) return '#f59e0b';
-    return '#f43f5e';
-  }
-
-  function categoryBadge(cat) {
-    const map = {
-      Privacy: 'cat-privacy',
-      'Ad-blocking': 'cat-adblock',
-      Standard: 'cat-standard',
-      Family: 'cat-family',
-      System: 'cat-system'
-    };
-    return `<span class="badge-pill font-mono ${map[cat] || 'cat-standard'}">${cat}</span>`;
-  }
-
-  function renderRangeBarSVG(row, maxScale = 75, width = 220, height = 22) {
-    const pad = 8;
-    const usable = width - pad * 2;
-    const toX = (ms) => pad + Math.min(1, Math.max(0, ms / maxScale)) * usable;
-    const xMin = toX(row.minMs);
-    const xAvg = toX(row.avgMs);
-    const xP95 = toX(row.p95Ms);
-    const xMax = Math.max(xMin + 2, toX(row.maxMs));
-    const cy = height / 2;
-    const color = latencyColor(row.avgMs);
-    return `<svg viewBox="0 0 ${width} ${height}" width="100%" height="${height}" style="display:block" role="img" aria-label="Min ${row.minMs}ms, Avg ${row.avgMs}ms, P95 ${row.p95Ms}ms, Max ${row.maxMs}ms">
-      <title>Min ${row.minMs} ms · Avg ${row.avgMs} ms · P95 ${row.p95Ms} ms · Max ${row.maxMs} ms</title>
-      <line x1="${pad}" y1="${cy}" x2="${width - pad}" y2="${cy}" stroke="#1a1e2a" stroke-width="2"/>
-      <line x1="${xMin.toFixed(1)}" y1="${cy}" x2="${xMax.toFixed(1)}" y2="${cy}" stroke="#394156" stroke-width="2"/>
-      <line x1="${xMin.toFixed(1)}" y1="${cy - 4}" x2="${xMin.toFixed(1)}" y2="${cy + 4}" stroke="#59637a" stroke-width="1.5"/>
-      <line x1="${xMax.toFixed(1)}" y1="${cy - 4}" x2="${xMax.toFixed(1)}" y2="${cy + 4}" stroke="#59637a" stroke-width="1.5"/>
-      <rect x="${xMin.toFixed(1)}" y="${cy - 2.5}" width="${Math.max(2, xP95 - xMin).toFixed(1)}" height="5" rx="2" fill="${color}" fill-opacity="0.34"/>
-      <line x1="${xP95.toFixed(1)}" y1="${cy - 5}" x2="${xP95.toFixed(1)}" y2="${cy + 5}" stroke="${color}" stroke-width="1.5"/>
-      <circle cx="${xAvg.toFixed(1)}" cy="${cy}" r="4" fill="#090a0e" stroke="${color}" stroke-width="2.2"/>
-    </svg>`;
-  }
-
-  function renderSparklineSVG(samples, avgMs, width = 84, height = 22) {
-    const min = Math.min(...samples);
-    const max = Math.max(...samples);
-    const span = Math.max(max - min, 1);
-    const padX = 3;
-    const padY = 4;
-    const w = width - padX * 2;
-    const h = height - padY * 2;
-    const pts = samples.map((v, idx) => {
-      const x = padX + (idx / (samples.length - 1)) * w;
-      const y = padY + h - ((v - min) / span) * h;
-      return `${x.toFixed(1)},${y.toFixed(1)}`;
-    }).join(' ');
-    const color = latencyColor(avgMs);
-    const last = samples[samples.length - 1];
-    const lastY = padY + h - ((last - min) / span) * h;
-    return `<svg viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" style="display:block" aria-hidden="true">
-      <polyline points="${pts}" fill="none" stroke="${color}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-      <circle cx="${(width - padX).toFixed(1)}" cy="${lastY.toFixed(1)}" r="2.2" fill="${color}"/>
-    </svg>`;
-  }
-
-  function renderPreviewSimple() {
-    const container = $('previewSimpleList');
-    if (!container) return;
-    const list = PREVIEW_ROWS.filter((r) => state.category === 'all' || r.category === state.category);
-    container.innerHTML = list.map((r) => `
-      <div class="resolver-row ${r.rank === 1 ? 'is-winner' : ''} ${r.isActive ? 'is-active' : ''}">
-        <div class="row-id-col">
-          <div class="row-rank font-mono ${r.rank === 1 ? 'is-first' : ''}">${String(r.rank).padStart(2, '0')}</div>
-          <div class="row-name-wrap">
-            <div class="row-title-line">
-              <span class="row-name">${r.name}</span>
-              ${categoryBadge(r.category)}
-              ${r.isActive ? '<span class="badge-pill badge-emerald font-mono">Active</span>' : ''}
-              ${r.adblock !== 'Unfiltered' ? `<span class="badge-pill badge-purple font-mono">${r.adblock}</span>` : ''}
-            </div>
-            <div class="row-endpoint font-mono">${r.endpoint}</div>
-          </div>
-        </div>
-        <div class="row-viz-col">
-          <div class="row-range">${renderRangeBarSVG(r, 75, 220, 22)}</div>
-          <div class="row-spark">${renderSparklineSVG(r.samples, r.avgMs, 82, 22)}</div>
-        </div>
-        <div class="row-metrics-col">
-          ${r.dohMs ? `<span class="badge-doh font-mono">DoH ${r.dohMs.toFixed(1)} ms</span>` : ''}
-          ${r.deltaPct < 0 ? `<span class="badge-pill delta-faster font-mono">${r.deltaPct}%</span>` : ''}
-          <span class="badge-latency ${latencyClass(r.avgMs)} font-mono">${r.avgMs.toFixed(1)} ms</span>
-        </div>
+  function simple() {
+    const cats = ['All', ...new Set(rows.map((r) => r.category))];
+    const list = rows.filter((r) => category === 'All' || r.category === category);
+    panel.innerHTML = `<div class="summary">
+        <span class="mark"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12l5 5L20 6"/></svg></span>
+        <div><strong>Cloudflare is 73% faster</strong><small>Compared with your current DNS at 41.6 ms</small></div>
+        <div class="score">11.4 <span>ms</span></div>
       </div>
-    `).join('');
-  }
-
-  function renderPreviewPro() {
-    const head = $('previewProHead');
-    const body = $('previewProBody');
-    if (!head || !body) return;
-
-    const cols = [
-      { key: 'rank', label: '#', align: '' },
-      { key: null, label: 'Resolver', align: '' },
-      { key: 'avgMs', label: 'Avg (ms)', align: 'text-right' },
-      { key: 'p95Ms', label: 'P95', align: 'text-right' },
-      { key: null, label: 'Range + Spark', align: '' },
-      { key: 'cachedMs', label: 'Cached', align: 'text-right' },
-      { key: 'uncachedMs', label: 'Uncached', align: 'text-right' },
-      { key: 'jitterMs', label: 'Jitter', align: 'text-right' },
-      { key: 'dohMs', label: 'DoH', align: 'text-right' },
-      { key: null, label: 'DNSSEC', align: '' },
-      { key: null, label: 'AdBlock', align: '' }
-    ];
-
-    head.innerHTML = cols.map((c) => {
-      if (!c.key) return `<th class="${c.align}">${c.label}</th>`;
-      const sorted = state.sortBy === c.key;
-      const arrow = sorted ? (state.sortDir === 'desc' ? ' ↓' : ' ↑') : '';
-      return `<th class="${c.align} is-sortable ${sorted ? 'is-sorted' : ''}" data-pro-sort="${c.key}">${c.label}${arrow}</th>`;
-    }).join('');
-
-    const sorted = [...PREVIEW_ROWS].sort((a, b) => {
-      const va = a[state.sortBy] === null ? 9999 : a[state.sortBy];
-      const vb = b[state.sortBy] === null ? 9999 : b[state.sortBy];
-      return state.sortDir === 'desc' ? vb - va : va - vb;
-    });
-
-    body.innerHTML = sorted.map((r) => `
-      <tr>
-        <td class="font-mono text-secondary">${String(r.rank).padStart(2, '0')}</td>
-        <td>
-          <div style="display:flex;align-items:center;gap:6px;">
-            <strong>${r.name}</strong>
-            ${categoryBadge(r.category)}
-          </div>
-          <div class="font-mono text-secondary" style="font-size:11px;">${r.endpoint}</div>
-        </td>
-        <td class="text-right font-mono"><span class="badge-latency ${latencyClass(r.avgMs)}">${r.avgMs.toFixed(1)}</span></td>
-        <td class="text-right font-mono">${r.p95Ms.toFixed(1)}</td>
-        <td>
-          <div style="display:flex;align-items:center;gap:8px;min-width:190px;">
-            <div style="flex:1;">${renderRangeBarSVG(r, 75, 115, 20)}</div>
-            ${renderSparklineSVG(r.samples, r.avgMs, 68, 20)}
-          </div>
-        </td>
-        <td class="text-right font-mono text-emerald">${r.cachedMs.toFixed(1)}</td>
-        <td class="text-right font-mono text-cyan">${r.uncachedMs.toFixed(1)}</td>
-        <td class="text-right font-mono">${r.jitterMs.toFixed(1)} ms</td>
-        <td class="text-right font-mono">${r.dohMs ? `<span class="badge-doh">${r.dohMs.toFixed(1)} ms</span>` : '<span class="text-muted">—</span>'}</td>
-        <td><span class="badge-pill ${r.dnssec === 'validating' ? 'badge-emerald' : 'badge-amber'} font-mono">${r.dnssec === 'validating' ? 'DNSSEC' : 'No DNSSEC'}</span></td>
-        <td><span class="badge-pill ${r.adblock !== 'Unfiltered' ? 'badge-purple' : 'badge-neutral'} font-mono">${r.adblock}</span></td>
-      </tr>
-    `).join('');
-  }
-
-  function renderPreviewLookup() {
-    const sample = LOOKUP_SAMPLES[state.lookupSample] || LOOKUP_SAMPLES.cloudflare;
-    if ($('previewLookupMeta')) $('previewLookupMeta').textContent = sample.meta;
-    const listEl = $('previewLookupList');
-    if (!listEl) return;
-
-    const statusBadge = (row) => {
-      if (row.status === 'ok') return `<span class="badge-pill badge-emerald font-mono">${row.badge}</span>`;
-      if (row.status === 'blocked') return `<span class="badge-pill badge-purple font-mono">${row.badge}</span>`;
-      if (row.status === 'warn') return `<span class="badge-pill badge-amber font-mono">${row.badge}</span>`;
-      return `<span class="badge-pill badge-rose font-mono">${row.badge}</span>`;
-    };
-
-    listEl.innerHTML = sample.rows.map((row) => `
-      <div class="lookup-row">
-        <div class="lookup-row-top">
-          <div style="display:flex;align-items:center;gap:8px;">
-            <strong>${row.name}</strong>
-            <span class="font-mono text-muted" style="font-size:11px;">${row.endpoint}</span>
-          </div>
-          <div style="display:flex;align-items:center;gap:6px;">
-            ${row.ad ? '<span class="badge-pill badge-emerald font-mono">AD</span>' : ''}
-            ${statusBadge(row)}
-            <span class="badge-latency ${latencyClass(row.ms)} font-mono">${row.ms.toFixed(1)} ms</span>
-          </div>
-        </div>
-        <div class="lookup-answers">
-          ${row.answers.map((a) => `<span class="lookup-pill font-mono"><span>${a.val}</span><span class="text-muted">${a.ttl}</span></span>`).join('')}
-        </div>
+      <div class="filter"><span class="caption">Average latency</span>
+        <select aria-label="Filter sample resolvers">${cats.map((c) => `<option value="${c}" ${c === category ? 'selected' : ''}>${c === 'All' ? 'All resolvers' : c}</option>`).join('')}</select>
       </div>
-    `).join('');
+      <div>${list.map((r, i) => `<div class="row">
+        <span class="rank">0${i+1}</span><span title="${r.endpoint}">${r.name}</span>
+        <div class="bar"><b style="width:${r.avgMs / 45 * 100}%"></b></div>
+        ${trace(r.samples)}<span class="value">${r.avgMs.toFixed(1)} ms</span>
+      </div>`).join('')}</div>`;
   }
 
-  function setPreviewTab(tab) {
-    document.querySelectorAll('[data-preview-tab]').forEach((btn) => {
-      const active = btn.dataset.previewTab === tab;
-      btn.classList.toggle('active', active);
-      btn.setAttribute('aria-selected', String(active));
+  function pro() {
+    const columns = {name:'Resolver', avgMs:'Avg', p95Ms:'P95', cachedMs:'Cached', uncachedMs:'Uncached', jitterMs:'Jitter', dohMs:'DoH', dnssec:'DNSSEC', adblock:'Filtering'};
+    const sorted = [...rows].sort((a,b) => {
+      if (a[sort] == null) return 1;
+      if (b[sort] == null) return -1;
+      return direction * (typeof a[sort] === 'string' ? a[sort].localeCompare(b[sort]) : a[sort]-b[sort]);
     });
-    if ($('previewPanelSimple')) $('previewPanelSimple').classList.toggle('hidden', tab !== 'simple');
-    if ($('previewPanelPro')) $('previewPanelPro').classList.toggle('hidden', tab !== 'pro');
-    if ($('previewPanelLookup')) $('previewPanelLookup').classList.toggle('hidden', tab !== 'lookup');
+    panel.innerHTML = `<p class="lookup">Latency in milliseconds · Select a column to sort</p>
+      <div class="scroll"><table aria-label="Sample protocol results"><thead><tr>
+        ${Object.entries(columns).map(([key, name]) => `<th aria-sort="${key !== sort ? 'none' : direction === 1 ? 'ascending' : 'descending'}"><button data-sort="${key}">${name}${key === sort ? (direction === 1 ? ' ↑' : ' ↓') : ''}</button></th>`).join('')}
+      </tr></thead><tbody>${sorted.map((r) => `<tr>${Object.keys(columns).map((k) => `<td class="${k === sort ? 'accent' : ''}">${r[k] ?? '—'}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
   }
 
-  function setVerifyTab(osKey) {
-    const key = VERIFY_COMMANDS[osKey] ? osKey : 'windows';
-    document.querySelectorAll('[data-verify-tab]').forEach((btn) => {
-      const active = btn.dataset.verifyTab === key;
-      btn.classList.toggle('active', active);
-      btn.setAttribute('aria-selected', String(active));
+  function lookup() {
+    const data = LOOKUP_SAMPLES[sample];
+    panel.innerHTML = `<div class="controls">${Object.entries({cloudflare:'Cloudflare',doubleclick:'DoubleClick',dnssec:'Broken DNSSEC'}).map(([key,label]) =>
+      `<button data-sample="${key}" aria-pressed="${key===sample}">${label}</button>`).join('')}</div>
+      <p class="lookup">${data.meta}</p>
+      ${data.rows.map((r) => `<div class="answer">
+        <strong>${r.name}</strong><span class="tag">${r.answers.map((a) => a.val).join(' · ')}</span>
+        <span class="${r.status === 'ok' ? 'accent' : ''}">${r.badge}</span>
+        <span class="value">${r.ms.toFixed(1)} ms</span>
+      </div>`).join('')}`;
+  }
+
+  function verify(key) {
+    const file = builds[key][1];
+    $('command').textContent = key === 'windows' ? 'Get-FileHash .\\' + file + ' -Algorithm SHA256'
+      : (key === 'macos' ? 'shasum -a 256 ' : 'sha256sum ') + file;
+  }
+
+  function selectTab(tab) {
+    const parent = tab.parentElement;
+    for (const btn of parent.children) {
+      btn.tabIndex = btn === tab ? 0 : -1;
+      btn.setAttribute('aria-selected', String(btn === tab));
+    }
+    const target = $(tab.getAttribute('aria-controls'));
+    target.setAttribute('aria-labelledby', tab.id);
+    const key = tab.dataset.tab;
+    if (target === panel) ({ simple, pro, lookup })[key]();
+    else verify(key);
+  }
+
+  document.querySelectorAll('[role="tablist"]').forEach((group) => {
+    group.addEventListener('click', (e) => {
+      if (e.target.matches('button')) selectTab(e.target);
     });
-    if ($('verifyCmdCode')) $('verifyCmdCode').textContent = VERIFY_COMMANDS[key];
-  }
-
-  function detectVisitorPlatform() {
-    const ua = (navigator.userAgent || '').toLowerCase();
-    const plat = ((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '').toLowerCase();
-    if (plat.includes('win') || ua.includes('windows')) return 'windows';
-    if (plat.includes('mac') || ua.includes('macintosh') || ua.includes('mac os')) return 'macos';
-    if (plat.includes('linux') || ua.includes('linux')) {
-      if (ua.includes('aarch64') || ua.includes('arm64')) return 'linux-arm64';
-      return 'linux-amd64';
-    }
-    return 'windows';
-  }
-
-  function applyPlatformHighlight(platformKey) {
-    const cfg = PLATFORM_ASSETS[platformKey] || PLATFORM_ASSETS.windows;
-    if ($('heroDownloadBtn')) $('heroDownloadBtn').href = `${LATEST_URL}/${cfg.file}`;
-    if ($('heroDownloadLabel')) $('heroDownloadLabel').textContent = cfg.label;
-    if ($('heroDownloadMeta')) $('heroDownloadMeta').textContent = cfg.meta;
-
-    document.querySelectorAll('[data-platform-card]').forEach((card) => {
-      const match = card.dataset.platformCard === cfg.card;
-      card.classList.toggle('is-recommended', match);
-      const badge = card.querySelector('.dl-rec-badge');
-      if (badge) badge.classList.toggle('hidden', !match);
+    group.addEventListener('keydown', (e) => {
+      const tabs = [...group.children];
+      const i = tabs.indexOf(e.target);
+      const next = {ArrowRight: i+1, ArrowLeft: i-1, Home: 0, End: tabs.length-1}[e.key];
+      if (next === undefined) return;
+      e.preventDefault();
+      const tab = tabs[(next + tabs.length) % tabs.length];
+      selectTab(tab);
+      tab.focus();
     });
-    setVerifyTab(cfg.verifyTab);
-  }
-
-  async function copyToClipboard(text, btnLabelEl, originalText, doneText) {
-    try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(text);
-      } else {
-        const ta = document.createElement('textarea');
-        ta.value = text;
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand('copy');
-        document.body.removeChild(ta);
-      }
-      if (btnLabelEl) {
-        btnLabelEl.textContent = doneText;
-        setTimeout(() => { btnLabelEl.textContent = originalText; }, 1800);
-      }
-    } catch (_) {}
-  }
-
-  async function refreshReleaseMetadata() {
-    try {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 5000);
-      const resp = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
-        signal: ctrl.signal,
-        headers: { Accept: 'application/vnd.github+json' }
-      });
-      clearTimeout(timer);
-      if (!resp.ok) return;
-      const data = await resp.json();
-      if (data && data.tag_name && $('releaseVersionBadge')) {
-        $('releaseVersionBadge').textContent = data.tag_name;
-      }
-      if (data && Array.isArray(data.assets)) {
-        data.assets.forEach((asset) => {
-          const el = document.querySelector(`[data-asset-size="${asset.name}"]`);
-          if (el && asset.size > 0) {
-            el.textContent = `${(asset.size / (1024 * 1024)).toFixed(1)} MB`;
-          }
-        });
-      }
-    } catch (_) {
-      // Graceful fallback to embedded v1.5.1 metadata
-    }
-  }
-
-  function bindEvents() {
-    if ($('previewTabGroup')) {
-      $('previewTabGroup').addEventListener('click', (e) => {
-        const btn = e.target.closest('[data-preview-tab]');
-        if (btn) setPreviewTab(btn.dataset.previewTab);
-      });
-    }
-
-    if ($('previewCatGroup')) {
-      $('previewCatGroup').addEventListener('click', (e) => {
-        const btn = e.target.closest('[data-preview-cat]');
-        if (!btn) return;
-        state.category = btn.dataset.previewCat;
-        document.querySelectorAll('[data-preview-cat]').forEach((b) => {
-          b.classList.toggle('active', b === btn);
-        });
-        renderPreviewSimple();
-      });
-    }
-
-    if ($('previewProHead')) {
-      $('previewProHead').addEventListener('click', (e) => {
-        const th = e.target.closest('[data-pro-sort]');
-        if (!th) return;
-        const key = th.dataset.proSort;
-        if (state.sortBy === key) {
-          state.sortDir = state.sortDir === 'desc' ? 'asc' : 'desc';
-        } else {
-          state.sortBy = key;
-          state.sortDir = 'asc';
-        }
-        renderPreviewPro();
-      });
-    }
-
-    if ($('previewLookupSamples')) {
-      $('previewLookupSamples').addEventListener('click', (e) => {
-        const btn = e.target.closest('[data-lookup-sample]');
-        if (!btn) return;
-        state.lookupSample = btn.dataset.lookupSample;
-        document.querySelectorAll('[data-lookup-sample]').forEach((b) => {
-          b.classList.toggle('active', b === btn);
-        });
-        renderPreviewLookup();
-      });
-    }
-
-    if ($('verifyTabs')) {
-      $('verifyTabs').addEventListener('click', (e) => {
-        const btn = e.target.closest('[data-verify-tab]');
-        if (btn) setVerifyTab(btn.dataset.verifyTab);
-      });
-    }
-
-    if ($('copyVerifyCmdBtn')) {
-      $('copyVerifyCmdBtn').addEventListener('click', () => {
-        const code = $('verifyCmdCode') ? $('verifyCmdCode').textContent : '';
-        copyToClipboard(code, $('copyVerifyCmdBtn'), 'Copy', 'Copied!');
-      });
-    }
-
-    if ($('shareSiteBtn')) {
-      $('shareSiteBtn').addEventListener('click', () => {
-        const url = window.location.protocol.startsWith('http')
-          ? window.location.href
-          : 'https://efeartn.github.io/Resolv/';
-        copyToClipboard(url, $('shareSiteLabel'), 'Share / Copy Link', 'Link Copied!');
-      });
-    }
-  }
-
-  window.addEventListener('DOMContentLoaded', () => {
-    renderPreviewSimple();
-    renderPreviewPro();
-    renderPreviewLookup();
-    applyPlatformHighlight(detectVisitorPlatform());
-    bindEvents();
-    refreshReleaseMetadata();
   });
+
+  panel.addEventListener('change', (e) => {
+    category = e.target.value;
+    simple();
+    panel.querySelector('select').focus({preventScroll:true});
+  });
+  panel.addEventListener('click', (e) => {
+    const {sample: selected, sort: key} = e.target.dataset;
+    if (selected) {
+      sample = selected;
+      lookup();
+      panel.querySelector('[aria-pressed="true"]').focus({preventScroll:true});
+    } else if (key) {
+      const left = panel.querySelector('.scroll').scrollLeft;
+      direction = key === sort ? -direction : 1;
+      sort = key;
+      pro();
+      panel.querySelector('.scroll').scrollLeft = left;
+      panel.querySelector('[data-sort="' + sort + '"]').focus({preventScroll:true});
+    }
+  });
+
+  function detectPlatform() {
+    const ua = navigator.userAgent.toLowerCase();
+    if (/android|iphone|ipad|mobile/.test(ua) || (ua.includes('macintosh') && navigator.maxTouchPoints > 1)) return;
+    if (ua.includes('windows')) return 'windows';
+    if (ua.includes('macintosh')) return 'macos';
+    if (ua.includes('linux')) return /arm64|aarch64/.test(ua + navigator.platform.toLowerCase()) ? 'linux-arm64' : 'linux-amd64';
+  }
+
+  async function metadata() {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const response = await fetch('https://api.github.com/repos/' + REPO + '/releases/latest', {signal:controller.signal});
+      if (!response.ok) return;
+      const data = await response.json();
+      if (data.tag_name) $('version').textContent = data.tag_name;
+      document.querySelectorAll('[data-file]').forEach((el) => {
+        const asset = data.assets?.find((a) => a.name === el.dataset.file);
+        if (asset?.size) el.textContent = (asset.size / 1048576).toFixed(1) + ' MiB';
+      });
+    } catch { /* Keep the static links if metadata is unavailable. */ }
+    finally { clearTimeout(timer); }
+  }
+
+  function copyButton(btn, value) {
+    const label = btn.textContent;
+    btn.onclick = async () => {
+      btn.disabled = true;
+      try {
+        await navigator.clipboard.writeText(value());
+        btn.textContent = 'Copied';
+      } catch { btn.textContent = 'Copy unavailable'; }
+      setTimeout(() => { btn.textContent = label; btn.disabled = false; }, 1800);
+    };
+  }
+
+  drawSignal();
+  simple();
+  const platform = detectPlatform();
+  if (platform) {
+    const [name, file] = builds[platform];
+    $('primary').href = LATEST_URL + '/' + file;
+    $('primary').querySelector('span').textContent = 'Download for ' + name;
+    document.querySelector('[data-os="' + platform + '"]').classList.add('current');
+    selectTab($('verify-' + platform));
+  } else {
+    $('other').href = '#preview';
+    $('other').firstChild.textContent = 'Preview ';
+  }
+  copyButton($('copy'), () => $('command').textContent);
+  copyButton($('share'), () => document.querySelector('[rel="canonical"]').href);
+  metadata();
 })();

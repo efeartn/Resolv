@@ -37,9 +37,9 @@ type DNSBackup struct {
 
 // Settings stores all persistent user preferences and benchmark defaults.
 type Settings struct {
-	ViewMode         string      `json:"viewMode"`         // "simple" | "pro"
-	CategoryFilter   string      `json:"categoryFilter"`   // "all" | category
-	SortBy           string      `json:"sortBy"`           // "rank" | "avg" | "p95" | "cached" | "uncached" | "jitter"
+	ViewMode         string      `json:"viewMode"`       // "simple" | "pro"
+	CategoryFilter   string      `json:"categoryFilter"` // "all" | category
+	SortBy           string      `json:"sortBy"`         // "rank" | "avg" | "p95" | "cached" | "uncached" | "jitter"
 	Options          dns.Options `json:"options"`
 	AutoCheckUpdates bool        `json:"autoCheckUpdates"`
 }
@@ -86,7 +86,9 @@ func (s *Settings) Normalize() {
 	if s.ViewMode != "simple" && s.ViewMode != "pro" {
 		s.ViewMode = "simple"
 	}
-	if s.CategoryFilter == "" {
+	switch s.CategoryFilter {
+	case "all", "Privacy", "Ad-blocking", "Standard", "Family", "Custom":
+	default:
 		s.CategoryFilter = "all"
 	}
 	switch s.SortBy {
@@ -161,15 +163,21 @@ func writeJSONAtomic(path string, v any) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
+	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
+	defer os.Remove(f.Name())
+	if _, err = f.Write(b); err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
 		return err
 	}
-	return nil
+	return os.Rename(f.Name(), path)
 }
 
 // LoadSettings reads settings.json or returns DefaultSettings when absent.
@@ -291,7 +299,10 @@ func AppendHistory(entry HistoryEntry, maxEntries int) ([]HistoryEntry, error) {
 	mu.Lock()
 	defer mu.Unlock()
 
-	existing, _ := loadHistoryLocked()
+	existing, err := loadHistoryLocked()
+	if err != nil {
+		return nil, err
+	}
 	updated := make([]HistoryEntry, 0, len(existing)+1)
 	updated = append(updated, entry)
 	updated = append(updated, existing...)
@@ -339,7 +350,7 @@ func BuildHistoryEntry(rep *dns.Report, adapterName string, systemDNS []string) 
 		entry.ImprovementPct = rep.Recommendation.ImprovementPct
 	}
 	for _, r := range rep.Results {
-		if r.Status == "failed" || r.Status == "skipped" || !r.Overall.Valid() {
+		if r == nil || (r.Status != "ok" && r.Status != "degraded") || !r.Overall.Valid() {
 			continue
 		}
 		entry.TopResults = append(entry.TopResults, HistoryRow{
@@ -413,7 +424,10 @@ func SaveDNSBackup(b DNSBackup) error {
 	mu.Lock()
 	defer mu.Unlock()
 
-	backups, _ := loadDNSBackupsLocked()
+	backups, err := loadDNSBackupsLocked()
+	if err != nil {
+		return err
+	}
 	backups[b.AdapterID] = b
 	p, err := dirFileLocked(dnsBackupFile)
 	if err != nil {
@@ -430,7 +444,10 @@ func DeleteDNSBackup(adapterID string) error {
 	mu.Lock()
 	defer mu.Unlock()
 
-	backups, _ := loadDNSBackupsLocked()
+	backups, err := loadDNSBackupsLocked()
+	if err != nil {
+		return err
+	}
 	if _, ok := backups[adapterID]; !ok {
 		return nil
 	}

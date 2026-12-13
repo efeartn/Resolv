@@ -4,6 +4,7 @@
 package dns
 
 import (
+	"encoding/json"
 	"math"
 	"sort"
 )
@@ -23,6 +24,20 @@ type Stats struct {
 	Samples  []float64 `json:"samples,omitempty"`
 }
 
+// MarshalJSON distinguishes missing samples from genuine zero latency/jitter.
+// A failed attempt still carries measured loss. An unattempted row has no loss.
+func (s Stats) MarshalJSON() ([]byte, error) {
+	type plain Stats
+	if s.Valid() {
+		return json.Marshal(plain(s))
+	}
+	return json.Marshal(struct {
+		Sent     int     `json:"sent"`
+		Received int     `json:"received"`
+		Loss     float64 `json:"lossPct,omitempty"`
+	}{Sent: s.Sent, Loss: s.Loss})
+}
+
 // Valid reports whether at least one sample was received.
 func (s Stats) Valid() bool { return s.Received > 0 }
 
@@ -31,6 +46,7 @@ func computeStats(samples []float64, sent int) Stats {
 }
 
 func computeStatsOpts(samples []float64, sent int, includeSamples bool) Stats {
+	sent = max(sent, len(samples))
 	st := Stats{Sent: sent, Received: len(samples)}
 	if sent > 0 {
 		st.Loss = round2(float64(sent-len(samples)) / float64(sent) * 100)

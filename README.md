@@ -91,7 +91,7 @@ Standalone binaries are automatically compiled and published by GitHub Actions o
 
 </details>
 
-> **What's New in [`v1.5.1`](https://github.com/efeartn/Resolv/releases/tag/v1.5.1):** UI & reliability polish — scroll-safe modals at compact window sizes, strict Base vs. Pro Settings separation, click-to-copy active System DNS, active-DNS Apply button cues, one-click empty-filter reset, Compare Dock scroll clearance & accurate tie highlighting, Lookup Lab long-TXT wrapping & state guards, offline `RefreshNetwork` support, elimination of same-provider/router hijack false positives in `crossProviderCheck`, and clean em-dash formatting in Markdown exports. See [CHANGELOG.md](./CHANGELOG.md).
+> **[Resolv v1.5.2](https://github.com/efeartn/Resolv/releases/tag/v1.5.2)** improves DNS switching and Undo, keeps system-only lookups on the selected DNS, and distinguishes missing samples from measured latency in exports. Explore the [redesigned website](https://efeartn.github.io/Resolv/) or read the [changelog](./CHANGELOG.md).
 
 ---
 
