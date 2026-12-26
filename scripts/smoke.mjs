@@ -1,18 +1,42 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Local browser regression checks. Run with Node and a Chromium executable.
 // Browser runs an isolated temporary profile, with external requests blocked.
-import { spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
 import { setTimeout as wait } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 
-const browser = process.env.CHROME_PATH || ({
-  win32: 'C:/Program Files/Google/Chrome/Application/chrome.exe',
-  darwin: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
-}[process.platform] || 'chromium');
+function findBrowser() {
+  if (process.env.CHROME_PATH) return process.env.CHROME_PATH;
+  const candidates = {
+    win32: [
+      'C:/Program Files/Google/Chrome/Application/chrome.exe',
+      'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
+      'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+      'C:/Program Files/Microsoft/Edge/Application/msedge.exe'
+    ],
+    darwin: [
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+      '/Applications/Chromium.app/Contents/MacOS/Chromium'
+    ]
+  }[process.platform];
+  if (candidates) {
+    return candidates.find((p) => existsSync(p)) || candidates[0];
+  }
+  for (const bin of ['chromium', 'chromium-browser', 'google-chrome', 'microsoft-edge']) {
+    try {
+      const resolved = execFileSync('which', [bin], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+      if (resolved) return resolved;
+    } catch { /* Try next candidate */ }
+  }
+  return 'chromium';
+}
+
+const browser = findBrowser();
 const profile = mkdtempSync(join(tmpdir(), 'resolv-smoke-'));
 const chrome = spawn(browser, [
   '--headless=new', '--remote-debugging-port=0', '--user-data-dir=' + profile,
@@ -21,40 +45,109 @@ const chrome = spawn(browser, [
 const errors = [];
 const pending = new Map();
 let id = 0, sessionId, socket;
+
+function rejectAllPending(reason) {
+  for (const [seq, entry] of pending) {
+    clearTimeout(entry.timer);
+    pending.delete(seq);
+    entry.reject(reason);
+  }
+}
+
+function waitSocketOpen(ws, timeoutMs = 10000) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error('Timeout waiting for DevTools WebSocket open'));
+    }, timeoutMs);
+    const onOpen = () => { cleanup(); resolve(); };
+    const onError = () => { cleanup(); reject(new Error('DevTools WebSocket connection error')); };
+    const onClose = () => { cleanup(); reject(new Error('DevTools WebSocket closed before opening')); };
+    const cleanup = () => {
+      clearTimeout(timer);
+      ws.removeEventListener('open', onOpen);
+      ws.removeEventListener('error', onError);
+      ws.removeEventListener('close', onClose);
+    };
+    ws.addEventListener('open', onOpen);
+    ws.addEventListener('error', onError);
+    ws.addEventListener('close', onClose);
+  });
+}
+
+function waitSocketClose(ws, timeoutMs = 3000) {
+  if (!ws || ws.readyState === WebSocket.CLOSED) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => { cleanup(); resolve(); }, timeoutMs);
+    timer.unref?.();
+    const onClose = () => { cleanup(); resolve(); };
+    const cleanup = () => {
+      clearTimeout(timer);
+      ws.removeEventListener('close', onClose);
+    };
+    ws.addEventListener('close', onClose);
+  });
+}
+
 async function connect() {
   let port, path;
   for (let i = 0; i < 100; i++) {
+    if (chrome.exitCode !== null) {
+      throw new Error(`Browser exited early with code ${chrome.exitCode}`);
+    }
     try {
       [port, path] = readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').trim().split(/\r?\n/);
       if (path) break;
-    } catch { /* Waiting for Chrome startup */ }
+    } catch { /* Waiting for browser startup */ }
     await wait(100);
   }
-  if (!path) throw Error('Chrome did not start');
+  if (!path) throw new Error('Browser did not expose DevToolsActivePort');
   socket = new WebSocket('ws://127.0.0.1:' + port + path);
-  await once(socket, 'open');
-  socket.onmessage = ({data}) => {
+  await waitSocketOpen(socket);
+  socket.addEventListener('message', ({ data }) => {
     const message = JSON.parse(data);
-    if (message.method === 'Runtime.exceptionThrown') errors.push(message.params.exceptionDetails.exception?.description);
-    if (message.id) pending.get(message.id)?.(message);
-  };
+    if (message.method === 'Runtime.exceptionThrown') {
+      errors.push(message.params.exceptionDetails.exception?.description || message.params.exceptionDetails.text);
+    }
+    if (message.id) {
+      const entry = pending.get(message.id);
+      if (entry) {
+        clearTimeout(entry.timer);
+        pending.delete(message.id);
+        if (message.error) entry.reject(new Error(message.error.message));
+        else entry.resolve(message.result);
+      }
+    }
+  });
+  socket.addEventListener('error', () => rejectAllPending(new Error('DevTools WebSocket error')));
+  socket.addEventListener('close', () => rejectAllPending(new Error('DevTools WebSocket closed')));
 }
+
 function send(method, params = {}) {
   return new Promise((resolve, reject) => {
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
+      reject(new Error('DevTools WebSocket is not open'));
+      return;
+    }
     const seq = ++id;
-    const timeout = setTimeout(() => reject(new Error('Timeout waiting for ' + method)), 10000);
-    pending.set(seq, ({error, result}) => {
-      clearTimeout(timeout);
+    const timer = setTimeout(() => {
       pending.delete(seq);
-      if (error) reject(new Error(error.message));
-      else resolve(result);
-    });
-    socket.send(JSON.stringify({ id: seq, sessionId, method, params }));
+      reject(new Error('Timeout waiting for ' + method));
+    }, 10000);
+    pending.set(seq, { resolve, reject, timer });
+    try {
+      socket.send(JSON.stringify({ id: seq, sessionId, method, params }));
+    } catch (err) {
+      clearTimeout(timer);
+      pending.delete(seq);
+      reject(err);
+    }
   });
 }
+
 async function evaluate(expression) {
-  const {result, exceptionDetails} = await send('Runtime.evaluate', {expression, returnByValue: true, awaitPromise: true});
-  if (exceptionDetails) throw Error(result.description);
+  const { result, exceptionDetails } = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+  if (exceptionDetails) throw new Error(result.description || exceptionDetails.text);
   return result.value;
 }
 async function until(expression) {
@@ -62,19 +155,22 @@ async function until(expression) {
     if (await evaluate(expression)) return;
     await wait(50);
   }
-  throw Error('Condition failed: ' + expression + ' ' + errors.join(', '));
+  throw new Error('Condition failed: ' + expression + ' ' + errors.join(', '));
 }
-const click = (selector) => evaluate('((el) => { el.focus({preventScroll:true}); el.click() })(document.querySelector(' + JSON.stringify(selector) + '))');
-const key = (key, modifiers = 0) => send('Input.dispatchKeyEvent', { type:'keyDown', key, modifiers });
-const resize = (width, height) => send('Emulation.setDeviceMetricsOverride', {width, height, mobile:false, deviceScaleFactor:1});
+const click = (selector) => evaluate(
+  `((sel) => { const el = document.querySelector(sel); if (!el) throw new Error('Element not found: ' + sel); el.focus({preventScroll:true}); el.click(); })(${JSON.stringify(selector)})`
+);
+const key = (key, modifiers = 0) => send('Input.dispatchKeyEvent', { type: 'keyDown', key, modifiers });
+const resize = (width, height) => send('Emulation.setDeviceMetricsOverride', { width, height, mobile: false, deviceScaleFactor: 1 });
 async function visit(folder, ready) {
-  await send('Page.navigate', {url: new URL('../' + folder + '/index.html', import.meta.url).href});
+  await send('Page.navigate', { url: new URL('../' + folder + '/index.html', import.meta.url).href });
   await until(ready);
 }
 async function snapshot(name) {
   assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true, name + ' horizontal overflow');
   if (process.env.RESOLV_SCREENSHOTS) {
-    const {data} = await send('Page.captureScreenshot');
+    mkdirSync(process.env.RESOLV_SCREENSHOTS, { recursive: true });
+    const { data } = await send('Page.captureScreenshot');
     writeFileSync(join(process.env.RESOLV_SCREENSHOTS, name + '.png'), Buffer.from(data, 'base64'));
   }
 }
@@ -82,11 +178,11 @@ async function snapshot(name) {
 try {
   await once(chrome, 'spawn');
   await connect();
-  const {targetId} = await send('Target.createTarget', {url:'about:blank'});
-  sessionId = (await send('Target.attachToTarget', {targetId, flatten:true})).sessionId;
+  const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
+  sessionId = (await send('Target.attachToTarget', { targetId, flatten: true })).sessionId;
   await send('Runtime.enable');
   await send('Network.enable');
-  await send('Network.setBlockedURLs', {urls:['https://*','http://*']});
+  await send('Network.setBlockedURLs', { urls: ['https://*', 'http://*'] });
   await resize(1440, 1000);
   await visit('docs', 'document.querySelectorAll(".row").length === 7');
   await snapshot('desktop');
@@ -122,7 +218,7 @@ try {
   await snapshot('simple');
   await click('#openSettingsModalBtn');
   await until('document.activeElement.closest("#settingsModal") !== null');
-  await key('Tab',8);
+  await key('Tab', 8);
   await until('document.activeElement.closest("#settingsModal") !== null');
   await key('Escape');
   await until('document.activeElement.id === "openSettingsModalBtn"');
@@ -160,7 +256,7 @@ try {
   await click('#openHistoryModalBtn');
   await until('document.querySelector(".history-trend-svg") !== null');
   await key('Escape');
-  await resize(900,620);
+  await resize(900, 620);
   await click('#modeSimpleBtn');
   await click('[data-cat="Custom"]');
   await click('#simpleListContainer [data-reset-filters]');
@@ -186,16 +282,21 @@ try {
   assert.deepEqual(errors, []);
   console.log('Desktop demo checks passed');
 } finally {
-  // On Windows the launcher can exit while Chrome is still running.
-  if (socket?.readyState === 1) {
-    socket.send(JSON.stringify({id: ++id, method: 'Browser.close'}));
-    await Promise.race([once(socket, 'close'), wait(3000, null, {ref:false})]);
+  rejectAllPending(new Error('Shutting down smoke test'));
+  // On Windows the launcher can exit while Chrome/Edge is still running.
+  if (socket?.readyState === WebSocket.OPEN) {
+    try { socket.send(JSON.stringify({ id: ++id, method: 'Browser.close' })); } catch { /* Ignore close errors */ }
+    await waitSocketClose(socket, 3000);
     socket.close();
-  } else if (chrome.pid && chrome.exitCode === null) chrome.kill();
+  }
+  if (chrome.pid && chrome.exitCode === null) {
+    chrome.kill();
+    await Promise.race([once(chrome, 'exit').catch(() => {}), wait(2000, null, { ref: false })]);
+  }
   for (let i = 0; i < 10; i++) {
-    try { rmSync(profile, {recursive:true, force:true}); break; }
+    try { rmSync(profile, { recursive: true, force: true }); break; }
     catch (err) {
-      if (i === 9) console.warn('Could not remove temporary Chrome profile', profile, err.message);
+      if (i === 9) console.warn('Could not remove temporary browser profile', profile, err.message);
       await wait(300);
     }
   }
