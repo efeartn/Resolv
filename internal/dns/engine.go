@@ -299,12 +299,17 @@ func warmup(ctx context.Context, servers []*serverState, opts Options, progress 
 
 	sem := make(chan struct{}, opts.Workers)
 	var wg sync.WaitGroup
+warmupLoop:
 	for _, w := range list {
 		if ctx.Err() != nil {
 			break
 		}
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			break warmupLoop
+		}
 		wg.Add(1)
-		sem <- struct{}{}
 		go func(q querier) {
 			defer wg.Done()
 			defer func() { <-sem }()

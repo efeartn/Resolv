@@ -229,3 +229,39 @@ func TestCachedFailuresAndRandomNXDomain(t *testing.T) {
 		}
 	}
 }
+
+func TestWarmupExitsOnCancelledContext(t *testing.T) {
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	q := probeFunc(func(m *mdns.Msg) (*mdns.Msg, error) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-release
+		return new(mdns.Msg).SetReply(m), nil
+	})
+	servers := []*serverState{
+		{queriers: map[Protocol]querier{ProtoUDP: q}},
+		{queriers: map[Protocol]querier{ProtoUDP: q}},
+	}
+	opts := DefaultOptions()
+	opts.Workers = 1
+	opts.CachedDomains = []string{"example.com"}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		warmup(ctx, servers, opts, func(Progress) {})
+		close(done)
+	}()
+
+	<-started
+	cancel()
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("warmup did not exit promptly after context cancellation")
+	}
+}

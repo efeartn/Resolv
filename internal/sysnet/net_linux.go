@@ -104,10 +104,14 @@ func detect(ctx context.Context) (*Info, error) {
 			iface.Kind = "wifi"
 		}
 		if resolvedActive {
-			info.Backend = "resolvectl"
+			if !useNM {
+				info.Backend = "resolvectl"
+			}
 			iface.DNS = resolvectlLinkDNS(ctx, defDev)
 		} else {
-			info.Backend = "none"
+			if !useNM {
+				info.Backend = "none"
+			}
 			iface.DNSReadError = true
 			info.Warnings = append(info.Warnings, "The default interface is unmanaged. Configure its DNS manually.")
 		}

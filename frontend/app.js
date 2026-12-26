@@ -11,9 +11,18 @@
     developer: ['github.com', 'npmjs.org', 'pkg.go.dev']
   };
 
+  const CUSTOM_TEMPLATES = {
+    nextdns: { name: 'NextDNS Profile', input: 'https://dns.nextdns.io/YOUR_ID, tls://YOUR_ID.dns.nextdns.io' },
+    controld: { name: 'Control D Profile', input: 'https://freedns.controld.com/YOUR_ID, tls://YOUR_ID.dns.controld.com' },
+    pihole: { name: 'Local Pi-hole', input: '192.168.1.10' }
+  };
+
   // Application UI State
   const state = {
-    version: '1.5.2',
+    version: '1.6.0',
+    historyEntries: [],
+    historyAdapterFilter: 'all',
+    lastLookupResponse: null,
     mode: 'simple',            // 'simple' | 'pro'
     categoryFilter: 'all',     // 'all' | 'Privacy' | 'Ad-blocking' | 'Standard' | 'Family' | 'Custom'
     searchQuery: '',           // free-text filter
@@ -429,7 +438,7 @@
 
     $('elevatedBadge').classList.toggle('hidden', !net.elevated);
 
-    const isOffline = net.online === false || navigator.onLine === false;
+    const isOffline = typeof net.online === 'boolean' ? !net.online : navigator.onLine === false;
     $('offlineBadge').classList.toggle('hidden', !isOffline);
     $('offlineBanner').classList.toggle('hidden', !isOffline && (!net.warnings || net.warnings.length === 0));
     if (net.warnings?.length) {
@@ -878,10 +887,53 @@
           </div>
         </div>
 
-        ${expanded ? `<div class="drawer-panel px-4 py-3.5 text-xs">${escapeHTML(r.description || endpoint)}
-          <button type="button" class="btn-chip" data-copy-resolver="${escapeHTML(r.id)}">View endpoints</button></div>` : ''}
+        ${expanded ? renderSimpleDrawer(item) : ''}
       </div>`;
     }));
+  }
+
+  function renderEndpointChips(r) {
+    const chips = [];
+    if (r.ipv4 && r.ipv4.length > 0) {
+      const v4 = r.ipv4.join(', ');
+      chips.push(`<button type="button" data-copy-value="${escapeHTML(v4)}" data-copy-label="IPv4" class="endpoint-chip font-mono" title="Copy IPv4: ${escapeHTML(v4)}">${SVG_COPY}<span>IPv4: ${escapeHTML(v4)}</span></button>`);
+    }
+    if (r.ipv6 && r.ipv6.length > 0) {
+      const v6 = r.ipv6.join(', ');
+      chips.push(`<button type="button" data-copy-value="${escapeHTML(v6)}" data-copy-label="IPv6" class="endpoint-chip font-mono" title="Copy IPv6: ${escapeHTML(v6)}">${SVG_COPY}<span>IPv6</span></button>`);
+    }
+    if (r.doh) {
+      chips.push(`<button type="button" data-copy-value="${escapeHTML(r.doh)}" data-copy-label="DoH URL" class="endpoint-chip font-mono" title="Copy DoH URL: ${escapeHTML(r.doh)}">${SVG_COPY}<span>DoH URL</span></button>`);
+    }
+    if (r.dot) {
+      chips.push(`<button type="button" data-copy-value="${escapeHTML(r.dot)}" data-copy-label="DoT Host" class="endpoint-chip font-mono" title="Copy DoT Host: ${escapeHTML(r.dot)}">${SVG_COPY}<span>DoT: ${escapeHTML(r.dot)}</span></button>`);
+    }
+    return chips;
+  }
+
+  function renderSimpleDrawer(item) {
+    const r = item.resolver;
+    const endpointChips = renderEndpointChips(r);
+    const hasMeasurements = item.overall && item.overall.received > 0;
+    const fmt = (st) => (st && st.received > 0 ? `${st.avgMs.toFixed(1)} ms` : '—');
+    const summaryLine = hasMeasurements
+      ? `<div class="mt-2 font-mono text-[11px] text-secondary">Cached ${fmt(item.cached)} · Uncached ${fmt(item.uncached)} · P95 ${(item.overall.p95Ms || item.overall.maxMs).toFixed(1)} ms · Loss ${item.overall.lossPct.toFixed(0)}%</div>`
+      : '';
+    return `<div class="drawer-panel px-4 py-3 text-xs">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="text-secondary">${escapeHTML(r.description || formatPrimaryEndpoint(r))}</div>
+        <div class="flex flex-wrap items-center gap-1.5">
+          ${item.dnssec && item.dnssec !== 'unknown' ? dnssecBadgeHTML(item.dnssec) : ''}
+          ${item.filtering && item.filtering.checked ? adBlockBadgeHTML(item.filtering) : ''}
+          ${item.hijack && item.hijack.status && item.hijack.status !== 'unknown' ? hijackBadgeHTML(item.hijack) : ''}
+        </div>
+      </div>
+      ${summaryLine}
+      <div class="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center gap-1.5">${endpointChips.join('')}</div>
+        <button type="button" data-copy-resolver="${escapeHTML(r.id)}" class="btn-chip-accent font-mono">Manual / CLI Setup</button>
+      </div>
+    </div>`;
   }
 
   function renderExpandedTelemetry(item) {
@@ -892,6 +944,7 @@
     const protos = item.protocols || {};
 
     const fmtStat = (st) => (st && st.received > 0 ? `${st.avgMs.toFixed(2)} ms` : '—');
+    const udpAvg = protos.udp && protos.udp.combined && protos.udp.combined.received > 0 ? protos.udp.combined.avgMs : null;
     const protoCards = ['udp', 'doh', 'dot', 'tcp'].map((p) => {
       const pr = protos[p];
       const label = p.toUpperCase();
@@ -903,9 +956,18 @@
       }
       const ok = pr.combined && pr.combined.received > 0;
       const isDohHighlight = p === 'doh' && ok;
+      let overheadTag = '';
+      if (isDohHighlight && udpAvg !== null) {
+        const diff = pr.combined.avgMs - udpAvg;
+        const sign = diff >= 0 ? '+' : '';
+        overheadTag = `<span class="delta-pill ${diff <= 0 ? 'delta-faster' : 'delta-slower'} font-mono" title="DoH latency difference compared with plain UDP :53">${sign}${diff.toFixed(1)} ms vs UDP</span>`;
+      }
       return `<div class="proto-tile ${isDohHighlight ? 'proto-tile-doh' : ''} p-2.5">
-        <div class="flex items-center justify-between">
-          <span class="font-mono text-micro uppercase ${isDohHighlight ? 'text-cyan' : 'text-secondary'}">${label}</span>
+        <div class="flex items-center justify-between gap-1.5">
+          <div class="flex items-center gap-1.5">
+            <span class="font-mono text-micro uppercase ${isDohHighlight ? 'text-cyan' : 'text-secondary'}">${label}</span>
+            ${overheadTag}
+          </div>
           <span class="font-mono text-[10px] text-muted truncate max-w-[150px]" title="${escapeHTML(pr.endpoint)}">${escapeHTML(pr.endpoint || '')}</span>
         </div>
         <div class="mt-1 flex items-center justify-between gap-2">
@@ -920,21 +982,7 @@
       </div>`;
     }).join('');
 
-    const endpointChips = [];
-    if (r.ipv4 && r.ipv4.length > 0) {
-      const v4 = r.ipv4.join(', ');
-      endpointChips.push(`<button type="button" data-copy-value="${escapeHTML(v4)}" data-copy-label="IPv4" class="endpoint-chip font-mono" title="Copy IPv4: ${escapeHTML(v4)}">${SVG_COPY}<span>IPv4: ${escapeHTML(v4)}</span></button>`);
-    }
-    if (r.ipv6 && r.ipv6.length > 0) {
-      const v6 = r.ipv6.join(', ');
-      endpointChips.push(`<button type="button" data-copy-value="${escapeHTML(v6)}" data-copy-label="IPv6" class="endpoint-chip font-mono" title="Copy IPv6: ${escapeHTML(v6)}">${SVG_COPY}<span>IPv6</span></button>`);
-    }
-    if (r.doh) {
-      endpointChips.push(`<button type="button" data-copy-value="${escapeHTML(r.doh)}" data-copy-label="DoH URL" class="endpoint-chip font-mono" title="Copy DoH URL: ${escapeHTML(r.doh)}">${SVG_COPY}<span>DoH URL</span></button>`);
-    }
-    if (r.dot) {
-      endpointChips.push(`<button type="button" data-copy-value="${escapeHTML(r.dot)}" data-copy-label="DoT Host" class="endpoint-chip font-mono" title="Copy DoT Host: ${escapeHTML(r.dot)}">${SVG_COPY}<span>DoT: ${escapeHTML(r.dot)}</span></button>`);
-    }
+    const endpointChips = renderEndpointChips(r);
 
     const findings = (item.hijack && Array.isArray(item.hijack.findings) && item.hijack.findings.length > 0)
       ? `<ul class="mt-2 list-disc list-inside space-y-1 text-[11px] text-secondary">${item.hijack.findings.map((f) => `<li>${escapeHTML(f)}</li>`).join('')}</ul>`
@@ -1188,7 +1236,7 @@
   async function startBenchmark() {
     if (state.running || state.refreshing || state.mutating || state.retestingIds.size || !state.network) return;
     const lockedControls = ['interfaceSelect', 'resetDnsBtn', 'restoreDnsBtn', 'openCustomModalBtn', 'refreshNetBtn'];
-    const isOffline = state.network?.online === false || navigator.onLine === false;
+    const isOffline = typeof state.network?.online === 'boolean' ? !state.network.online : navigator.onLine === false;
     if (isOffline) {
       showToast('System appears to be offline. Connect to a network before running the benchmark.', 'error');
       return;
@@ -1446,7 +1494,7 @@
       const v6 = addrs.filter((a) => a.includes(':'));
       const conn = active && active.connection;
       const dev = (active && active.device) || ifaceName;
-      if ((state.network && state.network.backend === 'resolvectl') || !conn) {
+      if (!conn) {
         return `sudo resolvectl dns ${shellQuote(dev)} ${addrs.join(' ')} && sudo resolvectl domain ${shellQuote(dev)} '~.' && sudo resolvectl flush-caches`;
       }
       const parts = [`nmcli connection modify id ${shellQuote(conn)}`];
@@ -1639,7 +1687,7 @@
 
   function renderUpdateModal(errorMsg = '') {
     const info = state.updateInfo;
-    $('updateCurrentVer').textContent = `v${state.version || '1.5.2'}`;
+    $('updateCurrentVer').textContent = `v${state.version || '1.6.0'}`;
     $('updateLatestVer').textContent = info && info.version ? `v${info.version}` : '—';
 
     const badge = $('updateModalBadge');
@@ -1783,13 +1831,101 @@
     container.innerHTML = '<div class="py-8 text-center text-secondary">Loading history…</div>';
     try {
       const entries = await backend.GetHistory();
-      renderHistoryList(entries || []);
+      state.historyEntries = Array.isArray(entries) ? entries : [];
+      state.historyAdapterFilter = 'all';
+      renderHistoryAdapterFilter();
+      renderHistoryList(state.historyEntries);
     } catch (err) {
       container.innerHTML = `<div class="py-8 text-center text-rose">Failed to load history: ${escapeHTML(err.message || err)}</div>`;
     }
   }
 
-  function renderHistoryList(entries) {
+  function renderHistoryAdapterFilter() {
+    const sel = $('historyAdapterFilter');
+    if (!sel) return;
+    const adapters = [...new Set(state.historyEntries.map((e) => (e.adapterName || '').trim()).filter(Boolean))];
+    if (adapters.length < 2) {
+      sel.classList.add('hidden');
+      sel.innerHTML = '';
+      state.historyAdapterFilter = 'all';
+      return;
+    }
+    sel.innerHTML = '';
+    sel.add(new Option('All Adapters', 'all'));
+    adapters.forEach((a) => sel.add(new Option(a, a)));
+    sel.value = adapters.includes(state.historyAdapterFilter) ? state.historyAdapterFilter : 'all';
+    sel.classList.remove('hidden');
+  }
+
+  function renderHistoryTrendChart(entries) {
+    const box = $('historyTrendContainer');
+    if (!box) return;
+    const points = [...entries].reverse().filter((e) => e && e.winnerAvgMs > 0);
+    if (points.length < 2) {
+      box.classList.add('hidden');
+      box.innerHTML = '';
+      return;
+    }
+    const vals = [];
+    points.forEach((e) => {
+      vals.push(Number(e.winnerAvgMs));
+      if (e.currentAvgMs > 0) vals.push(Number(e.currentAvgMs));
+    });
+    const minVal = Math.min(...vals);
+    const maxVal = Math.max(...vals);
+    const span = Math.max(maxVal - minVal, 2);
+    const w = 560;
+    const h = 112;
+    const padL = 44;
+    const padR = 14;
+    const padT = 14;
+    const padB = 20;
+    const plotW = w - padL - padR;
+    const plotH = h - padT - padB;
+    const toX = (i) => padL + (i / (points.length - 1)) * plotW;
+    const toY = (v) => padT + plotH - ((v - minVal) / span) * plotH;
+
+    const winnerPts = points.map((e, i) => `${toX(i).toFixed(1)},${toY(Number(e.winnerAvgMs)).toFixed(1)}`).join(' ');
+    const sysPairs = points.map((e, i) => (e.currentAvgMs > 0 ? { x: toX(i), y: toY(Number(e.currentAvgMs)), e } : null)).filter(Boolean);
+    const sysLine = sysPairs.length >= 2
+      ? `<polyline points="${sysPairs.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ')}" fill="none" stroke="#22d3ee" stroke-width="1.6" stroke-dasharray="4 3" stroke-linecap="round"/>`
+      : '';
+    const winnerDots = points.map((e, i) => {
+      const tip = `${e.timestamp ? new Date(e.timestamp).toLocaleString() : e.id} · ${e.adapterName || 'Network'} · ${e.winnerName || 'Winner'}: ${Number(e.winnerAvgMs).toFixed(1)} ms`;
+      return `<circle cx="${toX(i).toFixed(1)}" cy="${toY(Number(e.winnerAvgMs)).toFixed(1)}" r="3.2" fill="#090a0e" stroke="#34d399" stroke-width="2"><title>${escapeHTML(tip)}</title></circle>`;
+    }).join('');
+    const sysDots = sysPairs.map((p) => {
+      const tip = `${p.e.timestamp ? new Date(p.e.timestamp).toLocaleString() : p.e.id} · System DNS: ${Number(p.e.currentAvgMs).toFixed(1)} ms`;
+      return `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="2.6" fill="#090a0e" stroke="#22d3ee" stroke-width="1.6"><title>${escapeHTML(tip)}</title></circle>`;
+    }).join('');
+
+    box.innerHTML = `<div class="history-trend-card">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5 text-[10.5px] font-mono text-muted">
+        <span class="uppercase">Latency Trend (${points.length} runs, oldest → newest)</span>
+        <div class="flex items-center gap-3">
+          <span class="inline-flex items-center gap-1 text-emerald"><span class="history-legend-dot history-dot-winner"></span>Best DNS</span>
+          ${sysPairs.length >= 2 ? '<span class="inline-flex items-center gap-1 text-cyan"><span class="history-legend-dot history-dot-sys"></span>System DNS</span>' : ''}
+        </div>
+      </div>
+      <svg class="history-trend-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Benchmark latency trend chart">
+        <line x1="${padL}" y1="${padT}" x2="${w - padR}" y2="${padT}" stroke="#1f2432" stroke-width="1"/>
+        <line x1="${padL}" y1="${padT + plotH}" x2="${w - padR}" y2="${padT + plotH}" stroke="#252c3d" stroke-width="1"/>
+        <text x="${padL - 6}" y="${padT + 4}" text-anchor="end" fill="#8793a9" font-size="10" font-family="monospace">${maxVal.toFixed(0)}ms</text>
+        <text x="${padL - 6}" y="${padT + plotH + 3}" text-anchor="end" fill="#8793a9" font-size="10" font-family="monospace">${minVal.toFixed(0)}ms</text>
+        ${sysLine}
+        <polyline points="${winnerPts}" fill="none" stroke="#34d399" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        ${sysDots}
+        ${winnerDots}
+      </svg>
+    </div>`;
+    box.classList.remove('hidden');
+  }
+
+  function renderHistoryList(allEntries) {
+    const entries = state.historyAdapterFilter === 'all'
+      ? (allEntries || [])
+      : (allEntries || []).filter((e) => (e.adapterName || '') === state.historyAdapterFilter);
+    renderHistoryTrendChart(entries);
     const container = $('historyListContainer');
     $('historyCountBadge').textContent = `${entries.length} run${entries.length === 1 ? '' : 's'}`;
     if (!entries || entries.length === 0) {
@@ -1958,6 +2094,7 @@
     }
 
     countEl.textContent = String(state.compareIds.length);
+    syncLookupCompareScopeOption();
     dock.classList.toggle('hidden', state.compareIds.length === 0);
     document.body.classList.toggle('has-compare-dock', state.compareIds.length > 0);
     const openBtn = $('openCompareModalBtn');
@@ -2121,21 +2258,84 @@
   }
 
   // DNS Lookup Lab
+  function syncLookupCompareScopeOption() {
+    const opt = $('lookupScopeCompareOption');
+    const sel = $('lookupScopeSelect');
+    if (!opt) return;
+    const count = state.compareIds.length;
+    opt.textContent = `Compare Selected (${count})`;
+    opt.disabled = count === 0;
+    if (count === 0 && sel && sel.value === 'compare') {
+      sel.value = 'key';
+    }
+  }
+
   function openLookupModal(presetDomain = '') {
+    syncLookupCompareScopeOption();
     openDialog($('lookupModal'));
     const input = $('lookupDomainInput');
     if (presetDomain && input) input.value = presetDomain;
     input?.focus();
   }
 
+  function formatLookupPlainText(resp) {
+    if (!resp) return '';
+    const lines = [`Resolv Lookup: ${resp.domain} ${resp.recordType} (${String(resp.protocol || 'udp').toUpperCase()})`];
+    (resp.results || []).forEach((r) => {
+      const ans = Array.isArray(r.answers) && r.answers.length > 0
+        ? r.answers.map((a) => `${a.value} (${a.ttl}s)`).join(', ')
+        : (r.error || r.rcode || r.status);
+      const lat = r.status !== 'error' && r.status !== 'skipped' && r.latencyMs > 0 ? ` [${r.latencyMs.toFixed(1)} ms]` : '';
+      lines.push(`- ${r.resolverName}${lat}: ${r.status.toUpperCase()} — ${ans}`);
+    });
+    return lines.join('\n');
+  }
+
   function renderLookupResults(resp) {
     const meta = $('lookupStatusMeta');
     const box = $('lookupResultsContainer');
+    const copyBtn = $('copyLookupResultsBtn');
     if (!resp) return;
+    state.lastLookupResponse = resp;
+    if (copyBtn) copyBtn.disabled = false;
     const rows = Array.isArray(resp.results) ? resp.results : [];
     const blockedCount = rows.filter((r) => r.blocked).length;
     const okCount = rows.filter((r) => r.status === 'ok').length;
-    meta.textContent = `${resp.domain} · ${resp.recordType} over ${String(resp.protocol || 'udp').toUpperCase()} · ${okCount} resolved${blockedCount > 0 ? ` · ${blockedCount} blocked` : ''}`;
+
+    // Detect answer consensus or divergence across successful replies with records
+    const keyCounts = new Map();
+    const rowKeys = new Map();
+    rows.forEach((r) => {
+      if (r.status === 'ok' && Array.isArray(r.answers) && r.answers.length > 0) {
+        const key = r.answers.map((a) => String(a.value || '').toLowerCase()).sort().join('|');
+        rowKeys.set(r, key);
+        keyCounts.set(key, (keyCounts.get(key) || 0) + 1);
+      }
+    });
+    let majorityKey = '';
+    let majorityCount = 0;
+    let totalCompared = 0;
+    for (const [k, c] of keyCounts.entries()) {
+      totalCompared += c;
+      if (c > majorityCount) {
+        majorityCount = c;
+        majorityKey = k;
+      }
+    }
+    let consensusBadge = '';
+    const divergentSet = new Set();
+    if (totalCompared >= 2) {
+      if (keyCounts.size === 1) {
+        consensusBadge = `<span class="badge-pill badge-emerald font-mono">${SVG_CHECK}<span>Consensus (${totalCompared}/${totalCompared})</span></span>`;
+      } else {
+        consensusBadge = `<span class="badge-pill badge-amber font-mono">${SVG_WARN}<span>Divergent answers</span></span>`;
+        for (const [r, k] of rowKeys.entries()) {
+          if (k !== majorityKey) divergentSet.add(r);
+        }
+      }
+    }
+
+    meta.innerHTML = `<span>${escapeHTML(`${resp.domain} · ${resp.recordType} over ${String(resp.protocol || 'udp').toUpperCase()} · ${okCount} resolved${blockedCount > 0 ? ` · ${blockedCount} blocked` : ''}`)}</span>${consensusBadge}`;
 
     if (rows.length === 0) {
       box.innerHTML = `<div class="subtile p-6 text-center text-secondary">No resolvers matched the query scope.</div>`;
@@ -2168,6 +2368,7 @@
               <span class="font-mono text-[11px] text-muted">${escapeHTML(r.endpoint || '')}${r.protocol === 'tcp' && resp.protocol === 'udp' ? ' · TCP retry' : ''}</span>
             </div>
             <div class="flex flex-wrap items-center gap-1.5">
+              ${divergentSet.has(r) ? `<span class="badge-pill badge-amber font-mono" title="Answer differs from the majority of responding resolvers">${SVG_WARN}<span>Differs</span></span>` : ''}
               ${r.dnssec ? `<span class="badge-pill badge-emerald font-mono" title="DNSSEC Authenticated Data (AD) bit set">${SVG_CHECK}<span>AD</span></span>` : ''}
               ${statusBadge}
               ${r.status !== 'error' && r.status !== 'skipped' && r.latencyMs > 0 ? `<span class="badge-latency ${latencyBadgeClass(r.latencyMs)} font-mono">${r.latencyMs.toFixed(1)} ms</span>` : ''}
@@ -2189,9 +2390,13 @@
     const recordType = ($('lookupTypeSelect') && $('lookupTypeSelect').value) || 'A';
     const protocol = ($('lookupProtoSelect') && $('lookupProtoSelect').value) || 'udp';
     const scope = ($('lookupScopeSelect') && $('lookupScopeSelect').value) || 'key';
+    const resolverIds = scope === 'compare' && state.compareIds.length > 0 ? [...state.compareIds] : [scope === 'compare' ? 'key' : scope];
     const btn = $('runLookupBtn');
     const resultsBox = $('lookupResultsContainer');
+    const copyBtn = $('copyLookupResultsBtn');
     state.lookupRunning = true;
+    state.lastLookupResponse = null;
+    if (copyBtn) copyBtn.disabled = true;
     if (btn) {
       btn.disabled = true;
       btn.textContent = 'Querying…';
@@ -2203,7 +2408,7 @@
         domain,
         recordType,
         protocol,
-        resolverIds: [scope],
+        resolverIds,
         timeoutMs: 2500
       });
       renderLookupResults(resp);
@@ -2829,9 +3034,98 @@
     $('checkUpdatesNowBtn').addEventListener('click', () => checkForUpdates({ silent: false }));
     $('installUpdateBtn').addEventListener('click', installUpdateNow);
     $('saveSettingsBtn').addEventListener('click', saveSettingsForm);
+    if ($('copyLookupResultsBtn')) {
+      $('copyLookupResultsBtn').addEventListener('click', async () => {
+        if (!state.lastLookupResponse) return;
+        await copyText(formatLookupPlainText(state.lastLookupResponse), 'Copied lookup results to clipboard.');
+      });
+    }
+    if ($('historyAdapterFilter')) {
+      $('historyAdapterFilter').addEventListener('change', (e) => {
+        state.historyAdapterFilter = e.target.value || 'all';
+        renderHistoryList(state.historyEntries);
+      });
+    }
+    document.querySelectorAll('[data-custom-template]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tpl = CUSTOM_TEMPLATES[btn.dataset.customTemplate];
+        if (!tpl) return;
+        $('customNameInput').value = tpl.name;
+        $('customEndpointInput').value = tpl.input;
+        $('customDnsError').classList.add('hidden');
+        $('customEndpointInput').focus();
+      });
+    });
+    if ($('exportCustomBtn')) {
+      $('exportCustomBtn').addEventListener('click', () => {
+        const custom = state.resolvers.filter((r) => r.source === 'custom').map((r) => ({
+          name: r.name,
+          ipv4: r.ipv4 || [],
+          ipv6: r.ipv6 || [],
+          doh: r.doh || '',
+          dot: r.dot || ''
+        }));
+        if (custom.length === 0) {
+          showToast('No custom resolvers saved to export yet.', 'info');
+          return;
+        }
+        const blob = new Blob([JSON.stringify(custom, null, 2)], { type: 'application/json;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'resolv-custom-resolvers.json';
+        a.click();
+        URL.revokeObjectURL(url);
+        showToast(`Exported ${custom.length} custom resolver${custom.length === 1 ? '' : 's'}.`, 'success');
+      });
+    }
+    if ($('importCustomBtn') && $('importCustomFileInput')) {
+      $('importCustomBtn').addEventListener('click', () => $('importCustomFileInput').click());
+      $('importCustomFileInput').addEventListener('change', async (e) => {
+        const file = e.target.files && e.target.files[0];
+        e.target.value = '';
+        if (!file) return;
+        const errBox = $('customDnsError');
+        errBox.classList.add('hidden');
+        try {
+          const parsed = JSON.parse(await file.text());
+          if (!Array.isArray(parsed)) throw new Error('JSON file must contain an array of resolver objects.');
+          let added = 0;
+          let skipped = 0;
+          let latestResolvers = state.resolvers;
+          for (const item of parsed) {
+            if (!item || typeof item !== 'object') { skipped++; continue; }
+            const tokens = [];
+            if (Array.isArray(item.ipv4)) tokens.push(...item.ipv4);
+            if (Array.isArray(item.ipv6)) tokens.push(...item.ipv6);
+            if (item.doh) tokens.push(String(item.doh));
+            if (item.dot) tokens.push(String(item.dot).startsWith('tls://') ? String(item.dot) : `tls://${item.dot}`);
+            if (tokens.length === 0) { skipped++; continue; }
+            try {
+              latestResolvers = await backend.AddCustomResolver(String(item.name || '').trim(), tokens.join(', '));
+              added++;
+            } catch (_) {
+              skipped++;
+            }
+          }
+          state.resolvers = latestResolvers;
+          if (added > 0) {
+            state.report = null;
+            renderResults();
+          }
+          showToast(`Imported ${added} custom resolver${added === 1 ? '' : 's'}${skipped > 0 ? ` (${skipped} skipped)` : ''}.`, added > 0 ? 'success' : 'info');
+        } catch (err) {
+          errBox.textContent = `Import failed: ${err.message || err}`;
+          errBox.classList.remove('hidden');
+        }
+      });
+    }
     $('clearHistoryBtn').addEventListener('click', async () => {
       try { await backend.ClearHistory(); }
       catch (err) { showToast('Could not clear history. ' + (err.message || err), 'error'); return; }
+      state.historyEntries = [];
+      state.historyAdapterFilter = 'all';
+      renderHistoryAdapterFilter();
       renderHistoryList([]);
       showToast('Benchmark history cleared.', 'info');
     });
@@ -2909,7 +3203,7 @@
 
   function applyBootstrap(b) {
     if (!b) return;
-    state.version = b.version || '1.5.2';
+    state.version = b.version || '1.6.0';
     state.configDir = b.configDir || '';
     state.verifyResult = null;
     state.report = b.lastReport || null;
@@ -3071,8 +3365,8 @@
 
     let demoBackup = null;
     return {
-      getBootstrap: () => ({ lastReport: state.report, version: '1.5.2', configDir: '~/.config/Resolv (Preview)', network: demoNet, lastBackup: demoBackup, resolvers, settings: demoSettings, defaultOptions: demoSettings.options }),
-      selectInterface: () => ({ version: '1.5.2', configDir: '~/.config/Resolv (Preview)', network: demoNet, lastBackup: demoBackup, resolvers, settings: demoSettings, defaultOptions: demoSettings.options }),
+      getBootstrap: () => ({ lastReport: state.report, version: '1.6.0', configDir: '~/.config/Resolv (Preview)', network: demoNet, lastBackup: demoBackup, resolvers, settings: demoSettings, defaultOptions: demoSettings.options }),
+      selectInterface: () => ({ version: '1.6.0', configDir: '~/.config/Resolv (Preview)', network: demoNet, lastBackup: demoBackup, resolvers, settings: demoSettings, defaultOptions: demoSettings.options }),
       addCustomResolver(name, input) {
         const tokens = String(input || '').split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean);
         if (tokens.length === 0) throw new Error('Enter an IPv4/IPv6 address, a DoH URL (https://…) or a DoT host (tls://…)');
@@ -3116,10 +3410,10 @@
         return { result: res };
       },
       checkForUpdates: () => ({
-        currentVersion: '1.5.2',
-        version: '1.5.2',
-        tagName: 'v1.5.2',
-        title: 'Resolv v1.5.2',
+        currentVersion: '1.6.0',
+        version: '1.6.0',
+        tagName: 'v1.6.0',
+        title: 'Resolv v1.6.0',
         body: '- Safer DNS switching and Undo across adapters\n- More reliable probes, system-only lookups and exports\n- Smoother live results, keyboard navigation and a redesigned website',
         htmlUrl: 'https://github.com/efeartn/Resolv/releases',
         isAvailable: false,
@@ -3167,7 +3461,7 @@
           });
         }
         return {
-          version: '1.5.2',
+          version: '1.6.0',
           durationMs: 1420,
           options: opts,
           results,
@@ -3221,17 +3515,36 @@
         return { success: true, message: 'Restored Wi-Fi to previous automatic (DHCP) DNS.', network: demoNet, backup: null, resolvers };
       },
       lookupDomain(req) {
-        const domain = String(req.domain || 'example.com').trim().toLowerCase();
+        const rawDomain = String(req.domain || 'example.com').trim().toLowerCase();
         const rtype = String(req.recordType || 'A').toUpperCase();
         const proto = String(req.protocol || 'udp').toLowerCase();
-        const scope = Array.isArray(req.resolverIds) && req.resolverIds[0] ? req.resolverIds[0] : 'key';
+        let domain = rawDomain;
+        if (rtype === 'PTR' && /^\d{1,3}(\.\d{1,3}){3}$/.test(rawDomain)) {
+          domain = rawDomain.split('.').reverse().join('.') + '.in-addr.arpa';
+        }
+        const ids = Array.isArray(req.resolverIds) ? req.resolverIds : ['key'];
         let samplePool = resolvers.slice(0, 6);
-        if (scope === 'system') samplePool = resolvers.filter((r) => r.source === 'system');
-        else if (scope === 'all') samplePool = resolvers;
+        if (ids.length === 1 && ids[0] === 'system') samplePool = resolvers.filter((r) => r.source === 'system');
+        else if (ids.length === 1 && ids[0] === 'all') samplePool = resolvers;
+        else if (!(ids.length === 0 || (ids.length === 1 && ids[0] === 'key'))) {
+          samplePool = resolvers.filter((r) => ids.includes(r.id));
+        }
         const fmtEndpoint = (r) => {
           if (proto === 'doh') return r.doh || '';
           if (proto === 'dot') return r.dot ? `${r.dot}:853` : '';
           return r.ipv4 && r.ipv4[0] ? `${r.ipv4[0]}:53` : '';
+        };
+        const valueByType = {
+          MX: `10 mail.${domain}`,
+          TXT: 'v=spf1 -all',
+          AAAA: '2606:4700::1111',
+          CNAME: `cdn.${domain}`,
+          NS: `ns1.${domain}`,
+          SOA: `ns1.${domain} hostmaster.${domain} 2026122601`,
+          CAA: '0 issue "letsencrypt.org"',
+          SRV: `10 5 443 svc.${domain}`,
+          PTR: rawDomain === '1.1.1.1' ? 'one.one.one.one' : `host.${rawDomain}`,
+          HTTPS: '1 . alpn="h2,h3" ipv4hint=104.16.132.229'
         };
         const results = samplePool.map((r, i) => {
           const ep = fmtEndpoint(r);
@@ -3245,7 +3558,7 @@
           if (domain.includes('dnssec-failed')) {
             return { resolverId: r.id, resolverName: r.name, endpoint: ep, protocol: proto, status: 'error', rcode: 'SERVFAIL', latencyMs: 18.4 + i * 2, dnssec: false, error: 'SERVFAIL' };
           }
-          const val = rtype === 'MX' ? `10 mail.${domain}` : rtype === 'TXT' ? 'v=spf1 -all' : rtype === 'AAAA' ? '2606:4700::1111' : '104.16.132.229';
+          const val = valueByType[rtype] || '104.16.132.229';
           return { resolverId: r.id, resolverName: r.name, endpoint: ep, protocol: proto, status: 'ok', rcode: 'NOERROR', latencyMs: 11.2 + i * 3.1, dnssec: true, blocked: false, answers: [{ name: domain, type: rtype, ttl: 300, value: val }] };
         });
         return { domain, recordType: rtype, protocol: proto, results };

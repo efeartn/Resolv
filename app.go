@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	AppVersion = "1.5.2"
+	AppVersion = "1.6.0"
 	AppRepo    = "efeartn/Resolv"
 	AppRepoURL = "https://github.com/efeartn/Resolv"
 	AppLicense = "GNU General Public License v3.0 or later (GPL-3.0-or-later)"
@@ -249,21 +249,49 @@ func (a *App) invalidateReportLocked() {
 	a.lastReport = nil
 }
 
+// ensureNetwork lazily detects network interfaces without holding a.mu during OS queries.
+func (a *App) ensureNetwork() (*sysnet.Info, error) {
+	a.mu.Lock()
+	if a.netInfo != nil {
+		info := a.netInfo
+		a.mu.Unlock()
+		return info, nil
+	}
+	a.mu.Unlock()
+
+	a.netMu.Lock()
+	defer a.netMu.Unlock()
+	a.mu.Lock()
+	if a.netInfo != nil {
+		info := a.netInfo
+		a.mu.Unlock()
+		return info, nil
+	}
+	selectedID := a.selectedID
+	a.mu.Unlock()
+
+	info, err := sysnet.Detect(a.baseCtx())
+	if err != nil {
+		return nil, err
+	}
+	preserveSelectedAdapter(info, selectedID)
+	a.mu.Lock()
+	a.netInfo = info
+	a.mu.Unlock()
+	return info, nil
+}
+
 // RunBenchmark executes a multi-protocol DNS benchmark across all active resolvers.
 func (a *App) RunBenchmark(opts dns.Options) (*dns.Report, error) {
+	info, err := a.ensureNetwork()
+	if err != nil {
+		return nil, err
+	}
 	a.mu.Lock()
 	if a.cancelRun != nil {
 		a.cancelRun()
 	}
-	if a.netInfo == nil {
-		info, err := sysnet.Detect(a.baseCtx())
-		if err != nil {
-			a.mu.Unlock()
-			return nil, err
-		}
-		a.netInfo = info
-	}
-	if !a.netInfo.Online {
+	if !info.Online {
 		a.mu.Unlock()
 		return nil, sysnet.ErrNoInterface
 	}

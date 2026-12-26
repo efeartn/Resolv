@@ -80,7 +80,7 @@ func (q *udpQuerier) exchange(ctx context.Context, m *mdns.Msg) (*mdns.Msg, time
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
-	r, _, err := c.ExchangeWithConnContext(ctx, m, conn)
+	r, rtt, err := c.ExchangeWithConnContext(ctx, m, conn)
 	if ctx.Err() != nil {
 		err = ctx.Err()
 	}
@@ -90,7 +90,10 @@ func (q *udpQuerier) exchange(ctx context.Context, m *mdns.Msg) (*mdns.Msg, time
 	if err != nil {
 		return nil, time.Since(start), err
 	}
-	return r, time.Since(start), nil
+	if rtt <= 0 {
+		rtt = time.Since(start)
+	}
+	return r, rtt, nil
 }
 
 func (q *udpQuerier) close() {}

@@ -35,7 +35,7 @@
     "applicationCategory": "UtilitiesApplication",
     "operatingSystem": "Windows 10/11, macOS 12+, Linux (x64, ARM64)",
     "license": "https://www.gnu.org/licenses/gpl-3.0.html",
-    "softwareVersion": "1.5.2",
+    "softwareVersion": "1.6.0",
     "offers": {
       "@type": "Offer",
       "price": "0",
@@ -61,7 +61,7 @@
     <div class="hero">
       <svg id="signal" aria-hidden="true" viewBox="0 0 1440 490" preserveAspectRatio="none"></svg>
       <div class="wrap">
-        <a class="release" href="https://github.com/efeartn/Resolv/releases/latest"><i></i><span id="version">v1.5.2</span> &nbsp; / &nbsp; Open source</a>
+        <a class="release" href="https://github.com/efeartn/Resolv/releases/latest"><i></i><span id="version">v1.6.0</span> &nbsp; / &nbsp; Open source</a>
         <h1>Find your fastest DNS<span>.</span></h1>
         <p>Compare real DNS response times, check for filtering, and switch resolvers in one click. Run it on Windows, macOS, or Linux.</p>
         <div class="actions">
@@ -75,7 +75,7 @@
     <section id="preview" class="wrap" aria-label="Interactive preview">
       <div class="topbar">
         <span class="instrument"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M1 12h5l3-7 5 14 3-7h6"/></svg> Resolv</span>
-        <div role="tablist" aria-label="preview"><button role="tab" aria-controls="previewPanel" id="preview-simple" aria-selected="true" tabindex="0" data-tab="simple">Simple view</button><button role="tab" aria-controls="previewPanel" id="preview-pro" aria-selected="false" tabindex="-1" data-tab="pro">Pro telemetry</button><button role="tab" aria-controls="previewPanel" id="preview-lookup" aria-selected="false" tabindex="-1" data-tab="lookup">Lookup lab</button></div>
+        <div role="tablist" aria-label="preview"><button type="button" role="tab" aria-controls="previewPanel" id="preview-simple" aria-selected="true" tabindex="0" data-tab="simple">Simple view</button><button type="button" role="tab" aria-controls="previewPanel" id="preview-pro" aria-selected="false" tabindex="-1" data-tab="pro">Pro telemetry</button><button type="button" role="tab" aria-controls="previewPanel" id="preview-lookup" aria-selected="false" tabindex="-1" data-tab="lookup">Lookup lab</button></div>
         <span class="sample">Sample data</span>
       </div>
       <div id="previewPanel" role="tabpanel" tabindex="0" aria-labelledby="preview-simple">
@@ -86,8 +86,8 @@
     <section class="wrap section" id="engine">
       <div class="features">
         <article><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18h18M5 14v-4m7 4V4m7 10V7"/></svg><h2>Measure speed</h2><p>Compare repeat queries and random subdomains over UDP, TCP, HTTPS, and TLS. Check the slowest responses with P95 latency.</p></article>
-        <article><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 3 6v5q1 7 9 11 8-4 9-11V6zM8 11l3 3 5-5"/></svg><h2>Inspect replies</h2><p>Test DNSSEC validation and ad blocking. Compare plain and encrypted answers for signs of redirection.</p></article>
-        <article><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16l-4-4m4 14H4l4 4"/></svg><h2>Switch and undo</h2><p>Apply DNS addresses to the selected adapter. Verify the new speed, restore the previous settings, or return to automatic DNS.</p></article>
+        <article><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 3 6v5q1 7 9 11 8-4 9-11V6zM8 11l3 3 5-5"/></svg><h2>Inspect replies</h2><p>Test DNSSEC validation and ad blocking. Query A, AAAA, MX, TXT, SOA, CAA, SRV, PTR, and HTTPS records with answer-divergence checks.</p></article>
+        <article><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16l-4-4m4 14H4l4 4"/></svg><h2>Switch and undo</h2><p>Apply DNS addresses to the selected adapter, track latency trends over time, restore previous settings, or return to automatic DNS.</p></article>
       </div>
       <details id="compare"><summary>Compare benchmarking tools</summary>
         <div class="scroll"><table>
@@ -125,6 +125,18 @@
                 <td>Manual queries</td>
               </tr>
               <tr>
+                <td>Multi-Resolver Lookup Lab &amp; Answer Consensus</td>
+                <td>11 record types + diff flags</td>
+                <td>—</td>
+                <td>One server per command</td>
+              </tr>
+              <tr>
+                <td>Latency Trend History &amp; Custom Resolver Sync</td>
+                <td>SVG trend + JSON import/export</td>
+                <td>Text output only</td>
+                <td>Manual logs</td>
+              </tr>
+              <tr>
                 <td>One-Click OS DNS Apply, Cache Flush &amp; Undo Rollback</td>
                 <td>1-Click Apply + Undo</td>
                 <td>Copy IP addresses manually</td>
@@ -152,23 +164,23 @@
           <small data-file="resolv-windows-amd64.exe"></small><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
         </a>
         <a class="build" data-os="macos" href="https://github.com/efeartn/Resolv/releases/latest/download/resolv-macos-universal.zip">
-          <span><strong>macOS</strong><small>Universal · Apple silicon & Intel</small></span>
+          <span><strong>macOS</strong><small>Universal · Apple silicon &amp; Intel</small></span>
           <small data-file="resolv-macos-universal.zip"></small><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
         </a>
         <a class="build" data-os="linux-amd64" href="https://github.com/efeartn/Resolv/releases/latest/download/resolv-linux-amd64">
-          <span><strong>Linux x64</strong><small>Wayland & X11</small></span>
+          <span><strong>Linux x64</strong><small>Wayland &amp; X11</small></span>
           <small data-file="resolv-linux-amd64"></small><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
         </a>
         <a class="build" data-os="linux-arm64" href="https://github.com/efeartn/Resolv/releases/latest/download/resolv-linux-arm64">
-          <span><strong>Linux ARM64</strong><small>Wayland & X11</small></span>
+          <span><strong>Linux ARM64</strong><small>Wayland &amp; X11</small></span>
           <small data-file="resolv-linux-arm64"></small><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
         </a>
         <details id="verify"><summary>Verify your download</summary>
           <p>Run the command in your download folder. Compare the result with the matching entry in <a class="inline" href="https://github.com/efeartn/Resolv/releases/latest/download/SHA256SUMS.txt">SHA256SUMS.txt</a> before opening the file.</p>
-          <div role="tablist" aria-label="verify"><button role="tab" aria-controls="verifyPanel" id="verify-windows" aria-selected="true" tabindex="0" data-tab="windows">Windows</button><button role="tab" aria-controls="verifyPanel" id="verify-macos" aria-selected="false" tabindex="-1" data-tab="macos">macOS</button><button role="tab" aria-controls="verifyPanel" id="verify-linux-amd64" aria-selected="false" tabindex="-1" data-tab="linux-amd64">Linux x64</button><button role="tab" aria-controls="verifyPanel" id="verify-linux-arm64" aria-selected="false" tabindex="-1" data-tab="linux-arm64">Linux ARM64</button></div>
+          <div role="tablist" aria-label="verify"><button type="button" role="tab" aria-controls="verifyPanel" id="verify-windows" aria-selected="true" tabindex="0" data-tab="windows">Windows</button><button type="button" role="tab" aria-controls="verifyPanel" id="verify-macos" aria-selected="false" tabindex="-1" data-tab="macos">macOS</button><button type="button" role="tab" aria-controls="verifyPanel" id="verify-linux-amd64" aria-selected="false" tabindex="-1" data-tab="linux-amd64">Linux x64</button><button type="button" role="tab" aria-controls="verifyPanel" id="verify-linux-arm64" aria-selected="false" tabindex="-1" data-tab="linux-arm64">Linux ARM64</button></div>
           <div class="command" id="verifyPanel" role="tabpanel" aria-labelledby="verify-windows">
             <code id="command">Get-FileHash .\resolv-windows-amd64.exe -Algorithm SHA256</code>
-            <button id="copy" aria-live="polite">Copy</button>
+            <button type="button" id="copy" aria-live="polite">Copy</button>
           </div>
         </details>
       </div>
@@ -188,7 +200,7 @@
 
   <footer class="wrap">
     <a class="brand" href="#top"><img src="./icon.svg" alt="" width="36" height="36">Resolv</a><small>GPL-3.0-or-later</small>
-    <nav aria-label="Project"><a href="https://github.com/efeartn/Resolv/blob/main/CHANGELOG.md">Changelog</a><a href="https://github.com/efeartn/Resolv/issues">Issues</a><button id="share" aria-live="polite">Copy link</button></nav>
+    <nav aria-label="Project"><a href="https://github.com/efeartn/Resolv/blob/main/CHANGELOG.md">Changelog</a><a href="https://github.com/efeartn/Resolv/issues">Issues</a><button type="button" id="share" aria-live="polite">Copy link</button></nav>
   </footer>
   <script src="./script.js"></script>
 </body>

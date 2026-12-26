@@ -8,6 +8,7 @@ package sysnet
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -49,5 +50,28 @@ func TestVPNRoutePrecedence(t *testing.T) {
 	})
 	if err != nil || len(info.Interfaces) != 2 || info.Active.ID != "2" {
 		t.Fatal(info, err)
+	}
+}
+
+func TestBuildApplyDNSScriptResetsStaleFamily(t *testing.T) {
+	v4Script := buildApplyDNSScript(12, []string{"1.1.1.1", "1.0.0.1"})
+	resetPos := strings.Index(v4Script, "-ResetServerAddresses")
+	setPos := strings.Index(v4Script, "-ServerAddresses")
+	if resetPos < 0 || setPos < 0 || resetPos > setPos {
+		t.Fatalf("expected -ResetServerAddresses before -ServerAddresses in script:\n%s", v4Script)
+	}
+	if !strings.Contains(v4Script, `interface ipv6 set dnsservers name="$name" dhcp`) {
+		t.Fatalf("expected IPv4-only script to clear stale IPv6 DNS via netsh:\n%s", v4Script)
+	}
+	if strings.Contains(v4Script, `interface ipv4 set dns name="$name" dhcp`) {
+		t.Fatalf("did not expect IPv4-only script to reset IPv4 to dhcp:\n%s", v4Script)
+	}
+
+	v6Script := buildApplyDNSScript(12, []string{"2606:4700:4700::1111"})
+	if !strings.Contains(v6Script, `interface ipv4 set dns name="$name" dhcp`) {
+		t.Fatalf("expected IPv6-only script to clear stale IPv4 DNS via netsh:\n%s", v6Script)
+	}
+	if strings.Contains(v6Script, `interface ipv6 set dnsservers name="$name" dhcp`) {
+		t.Fatalf("did not expect IPv6-only script to reset IPv6 to dhcp:\n%s", v6Script)
 	}
 }

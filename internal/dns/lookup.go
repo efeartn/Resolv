@@ -126,6 +126,16 @@ func parseLookupQType(raw string) (string, uint16, error) {
 		return "TXT", mdns.TypeTXT, nil
 	case "NS":
 		return "NS", mdns.TypeNS, nil
+	case "SOA":
+		return "SOA", mdns.TypeSOA, nil
+	case "CAA":
+		return "CAA", mdns.TypeCAA, nil
+	case "SRV":
+		return "SRV", mdns.TypeSRV, nil
+	case "PTR":
+		return "PTR", mdns.TypePTR, nil
+	case "HTTPS":
+		return "HTTPS", mdns.TypeHTTPS, nil
 	default:
 		return "", 0, fmt.Errorf("unsupported record type %q", raw)
 	}
@@ -148,13 +158,25 @@ func parseLookupProtocol(raw string) (Protocol, error) {
 
 // Lookup executes a live DNS query concurrently across resolvers over the selected protocol.
 func Lookup(ctx context.Context, resolvers []Resolver, req LookupRequest) (*LookupResponse, error) {
-	domain, err := SanitizeLookupDomain(req.Domain)
-	if err != nil {
-		return nil, err
-	}
 	qtypeName, qtype, err := parseLookupQType(req.RecordType)
 	if err != nil {
 		return nil, err
+	}
+	var domain string
+	if qtype == mdns.TypePTR {
+		if ip := net.ParseIP(strings.Trim(strings.TrimSpace(req.Domain), "[]")); ip != nil {
+			arpa, rerr := mdns.ReverseAddr(ip.String())
+			if rerr != nil {
+				return nil, rerr
+			}
+			domain = strings.TrimSuffix(arpa, ".")
+		}
+	}
+	if domain == "" {
+		domain, err = SanitizeLookupDomain(req.Domain)
+		if err != nil {
+			return nil, err
+		}
 	}
 	proto, err := parseLookupProtocol(req.Protocol)
 	if err != nil {
@@ -319,6 +341,14 @@ func extractLookupAnswers(m *mdns.Msg) ([]LookupRecord, bool, string) {
 			val = strings.Join(v.Txt, " ")
 		case *mdns.NS:
 			val = strings.TrimSuffix(v.Ns, ".")
+		case *mdns.SOA:
+			val = fmt.Sprintf("%s %s %d", strings.TrimSuffix(v.Ns, "."), strings.TrimSuffix(v.Mbox, "."), v.Serial)
+		case *mdns.CAA:
+			val = fmt.Sprintf("%d %s %q", v.Flag, v.Tag, v.Value)
+		case *mdns.SRV:
+			val = fmt.Sprintf("%d %d %d %s", v.Priority, v.Weight, v.Port, strings.TrimSuffix(v.Target, "."))
+		case *mdns.PTR:
+			val = strings.TrimSuffix(v.Ptr, ".")
 		default:
 			val = strings.TrimSpace(strings.TrimPrefix(rr.String(), hdr.String()))
 		}

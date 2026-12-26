@@ -186,12 +186,12 @@
 
   const LOOKUP_SAMPLES = {
     cloudflare: {
-      meta: 'cloudflare.com · A over UDP :53 · 4 resolved · AD set on 3 replies',
+      meta: 'cloudflare.com · A over UDP :53 · 4 resolved · Consensus (4/4)',
       rows: [
         { name: 'Current System DNS', endpoint: '192.168.1.1:53', ad: false, status: 'ok', badge: 'NOERROR', ms: 38.4, answers: [{ val: '104.16.132.229', ttl: '300s' }, { val: '104.16.133.229', ttl: '300s' }] },
         { name: 'Cloudflare', endpoint: '1.1.1.1:53', ad: true, status: 'ok', badge: 'NOERROR', ms: 9.8, answers: [{ val: '104.16.132.229', ttl: '300s' }, { val: '104.16.133.229', ttl: '300s' }] },
         { name: 'Quad9 ECS', endpoint: '9.9.9.11:53', ad: true, status: 'ok', badge: 'NOERROR', ms: 14.6, answers: [{ val: '104.16.132.229', ttl: '300s' }, { val: '104.16.133.229', ttl: '300s' }] },
-        { name: 'AdGuard DNS', endpoint: '94.140.14.14:53', ad: true, status: 'ok', badge: 'NOERROR', ms: 26.1, answers: [{ val: '104.16.132.229', ttl: '300s' }] }
+        { name: 'AdGuard DNS', endpoint: '94.140.14.14:53', ad: true, status: 'ok', badge: 'NOERROR', ms: 26.1, answers: [{ val: '104.16.132.229', ttl: '300s' }, { val: '104.16.133.229', ttl: '300s' }] }
       ]
     },
     doubleclick: {
@@ -204,12 +204,21 @@
       ]
     },
     dnssec: {
-      meta: 'dnssec-failed.org · A over UDP :53 · Validating resolvers reject broken RRSIG with SERVFAIL',
+      meta: 'dnssec-failed.org · A over UDP :53 · 3 rejected (SERVFAIL) · 1 divergent reply',
       rows: [
         { name: 'Cloudflare', endpoint: '1.1.1.1:53', ad: false, status: 'error', badge: 'SERVFAIL (Rejected)', ms: 14.2, answers: [{ val: 'Bogus DNSSEC signature rejected', ttl: 'RFC 4035' }] },
         { name: 'Quad9', endpoint: '9.9.9.9:53', ad: false, status: 'error', badge: 'SERVFAIL (Rejected)', ms: 16.9, answers: [{ val: 'Bogus DNSSEC signature rejected', ttl: 'RFC 4035' }] },
         { name: 'Google Public DNS', endpoint: '8.8.8.8:53', ad: false, status: 'error', badge: 'SERVFAIL (Rejected)', ms: 19.3, answers: [{ val: 'Bogus DNSSEC signature rejected', ttl: 'RFC 4035' }] },
         { name: 'Current System DNS', endpoint: '192.168.1.1:53', ad: false, status: 'warn', badge: 'NOERROR (No Validation)', ms: 42.1, answers: [{ val: '198.51.100.10 (Accepted broken signature)', ttl: 'Unvalidated' }] }
+      ]
+    },
+    https: {
+      meta: 'cloudflare.com · HTTPS (SVCB) over DoH · 4 resolved · Consensus (4/4)',
+      rows: [
+        { name: 'Cloudflare', endpoint: 'cloudflare-dns.com', ad: true, status: 'ok', badge: 'NOERROR', ms: 11.8, answers: [{ val: '1 . alpn="h2,h3" ipv4hint=104.16.132.229', ttl: '300s' }] },
+        { name: 'Quad9 ECS', endpoint: 'dns11.quad9.net', ad: true, status: 'ok', badge: 'NOERROR', ms: 16.4, answers: [{ val: '1 . alpn="h2,h3" ipv4hint=104.16.132.229', ttl: '300s' }] },
+        { name: 'Google Public DNS', endpoint: 'dns.google', ad: true, status: 'ok', badge: 'NOERROR', ms: 19.7, answers: [{ val: '1 . alpn="h2,h3" ipv4hint=104.16.132.229', ttl: '300s' }] },
+        { name: 'AdGuard DNS', endpoint: 'dns.adguard-dns.com', ad: true, status: 'ok', badge: 'NOERROR', ms: 28.9, answers: [{ val: '1 . alpn="h2,h3" ipv4hint=104.16.132.229', ttl: '300s' }] }
       ]
     }
   };
@@ -222,24 +231,38 @@
   let sample = 'cloudflare';
 
   function trace(values) {
-    const points = values.map((v, i) => [i * 11 + 1, 24 - v / Math.max(...values) * 22].join(','));
+    const min = Math.min(...values);
+    const max = Math.max(...values);
+    const span = Math.max(max - min, 2);
+    const step = values.length > 1 ? 100 / (values.length - 1) : 0;
+    const points = values.map((v, i) => [(i * step + 1).toFixed(1), (24 - ((v - min) / span) * 20).toFixed(1)].join(','));
     return `<svg class="trace" viewBox="0 0 102 26" aria-hidden="true"><polyline points="${points.join(' ')}"/></svg>`;
   }
 
   function simple() {
     const cats = ['All', ...new Set(rows.map((r) => r.category))];
     const list = rows.filter((r) => category === 'All' || r.category === category);
+    const baseline = rows.find((r) => r.isActive)?.avgMs || 41.6;
+    const best = list[0] || rows[0];
+    const barMax = Math.max(...rows.map((r) => r.avgMs)) * 1.08;
+    const gainPct = Math.round(((baseline - best.avgMs) / baseline) * 100);
+    const headline = best.isActive
+      ? `${best.name} baseline`
+      : (gainPct > 0 ? `${best.name} is ${gainPct}% faster` : `${best.name} (${best.category})`);
+    const subline = best.isActive
+      ? 'Currently configured on your active adapter'
+      : `Compared with your current DNS at ${baseline.toFixed(1)} ms`;
     panel.innerHTML = `<div class="summary">
         <span class="mark"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12l5 5L20 6"/></svg></span>
-        <div><strong>Cloudflare is 73% faster</strong><small>Compared with your current DNS at 41.6 ms</small></div>
-        <div class="score">11.4 <span>ms</span></div>
+        <div><strong>${headline}</strong><small>${subline}</small></div>
+        <div class="score">${best.avgMs.toFixed(1)} <span>ms</span></div>
       </div>
       <div class="filter"><span class="caption">Average latency</span>
         <select aria-label="Filter sample resolvers">${cats.map((c) => `<option value="${c}" ${c === category ? 'selected' : ''}>${c === 'All' ? 'All resolvers' : c}</option>`).join('')}</select>
       </div>
       <div>${list.map((r, i) => `<div class="row">
         <span class="rank">0${i+1}</span><span title="${r.endpoint}">${r.name}</span>
-        <div class="bar"><b style="width:${r.avgMs / 45 * 100}%"></b></div>
+        <div class="bar"><b style="width:${(r.avgMs / barMax * 100).toFixed(1)}%"></b></div>
         ${trace(r.samples)}<span class="value">${r.avgMs.toFixed(1)} ms</span>
       </div>`).join('')}</div>`;
   }
@@ -253,14 +276,14 @@
     });
     panel.innerHTML = `<p class="lookup">Latency in milliseconds · Select a column to sort</p>
       <div class="scroll"><table aria-label="Sample protocol results"><thead><tr>
-        ${Object.entries(columns).map(([key, name]) => `<th aria-sort="${key !== sort ? 'none' : direction === 1 ? 'ascending' : 'descending'}"><button data-sort="${key}">${name}${key === sort ? (direction === 1 ? ' ↑' : ' ↓') : ''}</button></th>`).join('')}
+        ${Object.entries(columns).map(([key, name]) => `<th aria-sort="${key !== sort ? 'none' : direction === 1 ? 'ascending' : 'descending'}"><button type="button" data-sort="${key}">${name}${key === sort ? (direction === 1 ? ' ↑' : ' ↓') : ''}</button></th>`).join('')}
       </tr></thead><tbody>${sorted.map((r) => `<tr>${Object.keys(columns).map((k) => `<td class="${k === sort ? 'accent' : ''}">${r[k] ?? '—'}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
   }
 
   function lookup() {
     const data = LOOKUP_SAMPLES[sample];
-    panel.innerHTML = `<div class="controls">${Object.entries({cloudflare:'Cloudflare',doubleclick:'DoubleClick',dnssec:'Broken DNSSEC'}).map(([key,label]) =>
-      `<button data-sample="${key}" aria-pressed="${key===sample}">${label}</button>`).join('')}</div>
+    panel.innerHTML = `<div class="controls">${Object.entries({cloudflare:'Cloudflare',doubleclick:'DoubleClick',dnssec:'Broken DNSSEC',https:'HTTPS (SVCB)'}).map(([key,label]) =>
+      `<button type="button" data-sample="${key}" aria-pressed="${key===sample}">${label}</button>`).join('')}</div>
       <p class="lookup">${data.meta}</p>
       ${data.rows.map((r) => `<div class="answer">
         <strong>${r.name}</strong><span class="tag">${r.answers.map((a) => a.val).join(' · ')}</span>
@@ -326,6 +349,15 @@
   });
 
   function detectPlatform() {
+    const uad = navigator.userAgentData;
+    if (uad && !uad.mobile && uad.platform) {
+      const p = uad.platform.toLowerCase();
+      if (p.includes('win')) return 'windows';
+      if (p.includes('mac')) return 'macos';
+      if (p.includes('linux')) {
+        return /arm64|aarch64/.test((navigator.userAgent + ' ' + navigator.platform).toLowerCase()) ? 'linux-arm64' : 'linux-amd64';
+      }
+    }
     const ua = navigator.userAgent.toLowerCase();
     if (/android|iphone|ipad|mobile/.test(ua) || (ua.includes('macintosh') && navigator.maxTouchPoints > 1)) return;
     if (ua.includes('windows')) return 'windows';

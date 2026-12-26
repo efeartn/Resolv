@@ -3,6 +3,22 @@
 All notable changes to **Resolv** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.6.0] - 2026-12-26
+
+### Added
+- **Lookup Lab v2:** Added `SOA`, `CAA`, `SRV`, `PTR` (with automatic IPv4/IPv6 reverse-DNS conversion), and `HTTPS` (SVCB) record types, a **Compare Selected** target scope, **Consensus / Divergent answers** detection across responding resolvers, and one-click **Copy Results**.
+- **History Latency Trend Chart & Adapter Filter:** Visualizes best-DNS and system-DNS latency over time with a pure-SVG trend chart and adds per-adapter filtering inside the History modal.
+- **Custom Resolver Templates & Portable Import/Export:** Added quick templates (`NextDNS`, `Control D`, `Local Pi-hole`) plus validated JSON import/export in the Custom DNS modal.
+
+### Improved
+- **Simple View Drawer & Pro DoH Delta:** Polished the compact Simple View expanded drawer with one-click copy chips and summary stats while adding inline DoH-vs-UDP overhead deltas in Pro Telemetry and fixing Pro row chevron rotation.
+- **Website Preview & Accessibility:** Updated the [Resolv website](https://efeartn.github.io/Resolv/) with dynamic category summary cards, normalized sparklines, an `HTTPS` Lookup Lab sample, explicit button types, and escaped HTML entities.
+
+### Fixed
+- **Backend Locking & Cancellation (`app.go`, `internal/dns/engine.go`):** Prevented `RunBenchmark` from holding `a.mu` during lazy `sysnet.Detect`, and ensured `warmup` exits immediately when the context is cancelled.
+- **UDP RTT Accuracy (`internal/dns/transport.go`):** Uses `ExchangeWithConnContext` round-trip duration directly to exclude local socket dial overhead from measured UDP latency.
+- **Cross-Platform Switching & Offline Detection (`internal/sysnet/`, `frontend/app.js`):** Reset stale cross-family static DNS on Windows applies, stopped unmanaged default interfaces from overwriting Linux `nmcli` backend status, preferred `nmcli` in Linux manual commands when a connection is present, and trusted OS route state over `navigator.onLine`.
+
 ## [v1.5.2] - 2026-12-13
 
 ### Fixed

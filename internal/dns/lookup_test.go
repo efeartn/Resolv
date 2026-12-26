@@ -179,3 +179,92 @@ func TestLookupDoHClassificationAndRecords(t *testing.T) {
 		t.Fatalf("expected nxdomain status, got err=%v res=%+v", err, repNX)
 	}
 }
+
+func TestLookupExtendedRecordTypesAndPTR(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		q := new(mdns.Msg)
+		if err := q.Unpack(body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		resp := new(mdns.Msg)
+		resp.SetReply(q)
+		qname := q.Question[0].Name
+		switch q.Question[0].Qtype {
+		case mdns.TypeSOA:
+			resp.Answer = append(resp.Answer, &mdns.SOA{
+				Hdr:    mdns.RR_Header{Name: qname, Rrtype: mdns.TypeSOA, Class: mdns.ClassINET, Ttl: 3600},
+				Ns:     "ns1.example.com.",
+				Mbox:   "hostmaster.example.com.",
+				Serial: 2026122601,
+			})
+		case mdns.TypeCAA:
+			resp.Answer = append(resp.Answer, &mdns.CAA{
+				Hdr:   mdns.RR_Header{Name: qname, Rrtype: mdns.TypeCAA, Class: mdns.ClassINET, Ttl: 300},
+				Flag:  0,
+				Tag:   "issue",
+				Value: "letsencrypt.org",
+			})
+		case mdns.TypeSRV:
+			resp.Answer = append(resp.Answer, &mdns.SRV{
+				Hdr:      mdns.RR_Header{Name: qname, Rrtype: mdns.TypeSRV, Class: mdns.ClassINET, Ttl: 300},
+				Priority: 10,
+				Weight:   5,
+				Port:     443,
+				Target:   "svc.example.com.",
+			})
+		case mdns.TypePTR:
+			resp.Answer = append(resp.Answer, &mdns.PTR{
+				Hdr: mdns.RR_Header{Name: qname, Rrtype: mdns.TypePTR, Class: mdns.ClassINET, Ttl: 300},
+				Ptr: "one.one.one.one.",
+			})
+		case mdns.TypeHTTPS:
+			rr, err := mdns.NewRR(qname + ` 300 IN HTTPS 1 . alpn="h2,h3"`)
+			if err == nil {
+				resp.Answer = append(resp.Answer, rr)
+			}
+		}
+		out, _ := resp.Pack()
+		w.Header().Set("Content-Type", "application/dns-message")
+		_, _ = w.Write(out)
+	}))
+	defer srv.Close()
+
+	resolvers := []Resolver{{ID: "r-ext", Name: "Ext", Category: CategoryStandard, DoH: srv.URL}}
+
+	cases := []struct {
+		domain     string
+		recordType string
+		wantDomain string
+		wantSubstr string
+	}{
+		{"example.com", "SOA", "example.com", "ns1.example.com hostmaster.example.com 2026122601"},
+		{"example.com", "CAA", "example.com", `0 issue "letsencrypt.org"`},
+		{"_https._tcp.example.com", "SRV", "_https._tcp.example.com", "10 5 443 svc.example.com"},
+		{"1.1.1.1", "PTR", "1.1.1.1.in-addr.arpa", "one.one.one.one"},
+		{"2606:4700:4700::1111", "PTR", "1.1.1.1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.7.4.0.0.7.4.6.0.6.2.ip6.arpa", "one.one.one.one"},
+		{"cloudflare.com", "HTTPS", "cloudflare.com", "alpn="},
+	}
+
+	for _, tc := range cases {
+		rep, err := Lookup(context.Background(), resolvers, LookupRequest{
+			Domain:     tc.domain,
+			RecordType: tc.recordType,
+			Protocol:   "doh",
+		})
+		if err != nil {
+			t.Fatalf("%s %s failed: %v", tc.recordType, tc.domain, err)
+		}
+		if rep.Domain != tc.wantDomain {
+			t.Fatalf("%s %s: got domain %q, want %q", tc.recordType, tc.domain, rep.Domain, tc.wantDomain)
+		}
+		if len(rep.Results) != 1 || len(rep.Results[0].Answers) != 1 || !strings.Contains(rep.Results[0].Answers[0].Value, tc.wantSubstr) {
+			t.Fatalf("%s %s: unexpected answers: %+v", tc.recordType, tc.domain, rep.Results)
+		}
+	}
+}

@@ -91,7 +91,7 @@ Standalone binaries are automatically compiled and published by GitHub Actions o
 
 </details>
 
-> **[Resolv v1.5.2](https://github.com/efeartn/Resolv/releases/tag/v1.5.2)** improves DNS switching and Undo, keeps system-only lookups on the selected DNS, and distinguishes missing samples from measured latency in exports. Explore the [redesigned website](https://efeartn.github.io/Resolv/) or read the [changelog](./CHANGELOG.md).
+> **[Resolv v1.6.0](https://github.com/efeartn/Resolv/releases/tag/v1.6.0)** adds Lookup Lab v2 (`SOA`/`CAA`/`SRV`/`PTR`/`HTTPS`, IP auto-reverse, consensus/divergence detection, and Compare-selected scope), visual History latency trend charts with adapter filtering, custom resolver quick templates with JSON import/export, and backend/website reliability fixes. Explore the [project website](https://efeartn.github.io/Resolv/) or read the [changelog](./CHANGELOG.md).
 
 ---
 

@@ -257,23 +257,33 @@ func ifIndex(iface *Adapter) (int, error) {
 	return idx, nil
 }
 
-func applyDNS(ctx context.Context, iface *Adapter, servers []string) error {
-	idx, err := ifIndex(iface)
-	if err != nil {
-		return err
-	}
+func buildApplyDNSScript(idx int, servers []string) string {
 	v4, v6 := splitFamilies(servers)
-	script := fmt.Sprintf(`if (Get-Command Set-DnsClientServerAddress -ErrorAction SilentlyContinue) {
+	var netshExtra string
+	if len(v4) > 0 && len(v6) == 0 {
+		netshExtra = "\n  & netsh.exe interface ipv6 set dnsservers name=\"$name\" dhcp | Out-Null"
+	} else if len(v6) > 0 && len(v4) == 0 {
+		netshExtra = "\n  & netsh.exe interface ipv4 set dns name=\"$name\" dhcp | Out-Null"
+	}
+	return fmt.Sprintf(`if (Get-Command Set-DnsClientServerAddress -ErrorAction SilentlyContinue) {
+  Set-DnsClientServerAddress -InterfaceIndex %d -ResetServerAddresses
   Set-DnsClientServerAddress -InterfaceIndex %d -ServerAddresses @(%s)
 } else {
   $name = (Get-CimInstance Win32_NetworkAdapter -Filter "InterfaceIndex=%d").NetConnectionID
   $v4 = @(%s); $v6 = @(%s)
   if ($v4.Count -gt 0) { & netsh.exe interface ipv4 set dns name="$name" static $v4[0] primary | Out-Null; if ($LASTEXITCODE) { throw 'netsh set DNS failed' }; for ($i=1; $i -lt $v4.Count; $i++) { & netsh.exe interface ipv4 add dns name="$name" $v4[$i] index=($i+1) | Out-Null; if ($LASTEXITCODE) { throw 'netsh add DNS failed' } } }
-  if ($v6.Count -gt 0) { & netsh.exe interface ipv6 set dnsservers name="$name" static $v6[0] primary | Out-Null; if ($LASTEXITCODE) { throw 'netsh set DNS failed' }; for ($i=1; $i -lt $v6.Count; $i++) { & netsh.exe interface ipv6 add dnsservers name="$name" $v6[$i] index=($i+1) | Out-Null; if ($LASTEXITCODE) { throw 'netsh add DNS failed' } } }
+  if ($v6.Count -gt 0) { & netsh.exe interface ipv6 set dnsservers name="$name" static $v6[0] primary | Out-Null; if ($LASTEXITCODE) { throw 'netsh set DNS failed' }; for ($i=1; $i -lt $v6.Count; $i++) { & netsh.exe interface ipv6 add dnsservers name="$name" $v6[$i] index=($i+1) | Out-Null; if ($LASTEXITCODE) { throw 'netsh add DNS failed' } } }%s
 }
 Clear-DnsClientCache -ErrorAction SilentlyContinue; & ipconfig.exe /flushdns | Out-Null`,
-		idx, psList(servers), idx, psList(v4), psList(v6))
-	return runPrivileged(ctx, script)
+		idx, idx, psList(servers), idx, psList(v4), psList(v6), netshExtra)
+}
+
+func applyDNS(ctx context.Context, iface *Adapter, servers []string) error {
+	idx, err := ifIndex(iface)
+	if err != nil {
+		return err
+	}
+	return runPrivileged(ctx, buildApplyDNSScript(idx, servers))
 }
 
 func resetDNS(ctx context.Context, iface *Adapter) error {

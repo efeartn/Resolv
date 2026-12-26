@@ -952,7 +952,8 @@ code {
 .chevron-icon {
   transition: transform 150ms ease;
 }
-.btn-expand.is-open .chevron-icon {
+.btn-expand.is-open .chevron-icon,
+[aria-expanded="true"] .chevron-icon {
   transform: rotate(180deg);
 }
 
@@ -1213,6 +1214,27 @@ code {
   border-color: rgba(16, 185, 129, 0.48);
   color: #6ee7b7;
 }
+
+/* History Trend Chart */
+.history-trend-card {
+  background-color: var(--bg-subtile);
+  border: 1px solid var(--border-hairline);
+  border-radius: 9px;
+  padding: 10px 12px;
+}
+.history-trend-svg {
+  display: block;
+  width: 100%;
+  height: 112px;
+}
+.history-legend-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  display: inline-block;
+}
+.history-dot-winner { background-color: #34d399; }
+.history-dot-sys { background-color: #22d3ee; }
 
 /* Domain Presets in Pro Settings */
 .domain-preset-btn {
