@@ -22,7 +22,7 @@ jobs:
             platform: windows/amd64
             artifact: resolv-windows-amd64.exe
             binary_path: build/bin/resolv.exe
-          - os: macos-latest
+          - os: macos-15-intel
             platform: darwin/universal
             artifact: resolv-macos-universal.zip
             binary_path: build/bin/Resolv.app
