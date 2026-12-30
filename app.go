@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -23,7 +24,7 @@ import (
 )
 
 const (
-	AppVersion = "1.6.0"
+	AppVersion = "1.7.0"
 	AppRepo    = "efeartn/Resolv"
 	AppRepoURL = "https://github.com/efeartn/Resolv"
 	AppLicense = "GNU General Public License v3.0 or later (GPL-3.0-or-later)"
@@ -723,6 +724,54 @@ func (a *App) SaveReport(format string) (string, error) {
 		return "", nil
 	}
 	if err := os.WriteFile(target, []byte(content), 0o644); err != nil {
+		return "", err
+	}
+	return target, nil
+}
+
+// SaveCustomResolversJSON opens a native save dialog and writes saved custom resolvers as JSON.
+func (a *App) SaveCustomResolversJSON() (string, error) {
+	a.mu.Lock()
+	custom := slices.Clone(a.custom)
+	a.mu.Unlock()
+	if len(custom) == 0 {
+		return "", errors.New("no custom resolvers saved to export")
+	}
+	type exportEntry struct {
+		Name string   `json:"name"`
+		IPv4 []string `json:"ipv4,omitempty"`
+		IPv6 []string `json:"ipv6,omitempty"`
+		DoH  string   `json:"doh,omitempty"`
+		DoT  string   `json:"dot,omitempty"`
+	}
+	out := make([]exportEntry, len(custom))
+	for i, r := range custom {
+		out[i] = exportEntry{
+			Name: r.Name,
+			IPv4: slices.Clone(r.IPv4),
+			IPv6: slices.Clone(r.IPv6),
+			DoH:  r.DoH,
+			DoT:  r.DoT,
+		}
+	}
+	data, err := json.MarshalIndent(out, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	if a.ctx == nil {
+		return "", errors.New("save dialog is only available in desktop mode")
+	}
+	target, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
+		Title:           "Export Custom DNS Resolvers",
+		DefaultFilename: "resolv-custom-resolvers.json",
+		Filters: []runtime.FileFilter{
+			{DisplayName: "JSON Files (*.json)", Pattern: "*.json"},
+		},
+	})
+	if err != nil || target == "" {
+		return "", err
+	}
+	if err := os.WriteFile(target, data, 0o644); err != nil {
 		return "", err
 	}
 	return target, nil

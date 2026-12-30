@@ -89,12 +89,15 @@ func (p integrityProbe) close() {
 	}
 }
 
-func checkIntegrity(ctx context.Context, servers []*serverState, results []*ServerResult, opts Options, client *http.Client, progress ProgressFunc) NetworkIntegrity {
+func checkIntegrity(ctx context.Context, servers []*serverState, results []*ServerResult, opts Options, client *http.Client, udpClient *mdns.Client, progress ProgressFunc) NetworkIntegrity {
 	timeout := opts.timeout()
 	if client == nil {
 		transport := newDoHTransport(timeout)
 		defer transport.CloseIdleConnections()
 		client = dohClientFor(transport, timeout)
+	}
+	if udpClient == nil {
+		udpClient = &mdns.Client{Net: "udp", Timeout: timeout, UDPSize: 1232}
 	}
 
 	total := len(servers) + 1
@@ -115,7 +118,7 @@ func checkIntegrity(ctx context.Context, servers []*serverState, results []*Serv
 		step("Probing for transparent DNS proxies")
 	}()
 
-	sem := make(chan struct{}, maxInt(2, opts.Workers/2))
+	sem := make(chan struct{}, max(2, opts.Workers/2))
 	for i := range servers {
 		wg.Add(1)
 		go func(i int) {
@@ -137,7 +140,7 @@ func checkIntegrity(ctx context.Context, servers []*serverState, results []*Serv
 				doh: servers[i].queriers[ProtoDoH],
 			}
 			if p.udp == nil {
-				if q, err := newQuerier(r, ProtoUDP, timeout, client); err == nil {
+				if q, err := newQuerierWithUDP(r, ProtoUDP, timeout, client, udpClient); err == nil {
 					p.udp = q
 					p.ownedUDP = true
 				}
@@ -524,11 +527,4 @@ func prefix(ip string, bits int) string {
 		return v4.Mask(net.CIDRMask(bits, 32)).String()
 	}
 	return p.Mask(net.CIDRMask(bits*2, 128)).String()
-}
-
-func maxInt(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
 }

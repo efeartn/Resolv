@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -266,7 +267,7 @@ func Run(ctx context.Context, resolvers []Resolver, opts Options, version string
 		results[i] = s.summarise(false)
 	}
 	if opts.CheckIntegrity && ctx.Err() == nil {
-		report.Network = checkIntegrity(ctx, servers, results, opts, dohClient, progress)
+		report.Network = checkIntegrity(ctx, servers, results, opts, dohClient, udpClient, progress)
 	}
 
 	rank(results)
@@ -682,11 +683,14 @@ func recommend(results []*ServerResult) *Recommendation {
 }
 
 func sameAddress(a, b Resolver) bool {
-	for _, x := range append(append([]string{}, a.IPv4...), a.IPv6...) {
-		for _, y := range append(append([]string{}, b.IPv4...), b.IPv6...) {
-			if x == y {
-				return true
-			}
+	for _, x := range a.IPv4 {
+		if slices.Contains(b.IPv4, x) {
+			return true
+		}
+	}
+	for _, x := range a.IPv6 {
+		if slices.Contains(b.IPv6, x) {
+			return true
 		}
 	}
 	return false

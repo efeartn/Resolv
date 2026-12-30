@@ -137,24 +137,6 @@ func SettingsPath() (string, error) {
 	return filepath.Join(dir, settingsFile), nil
 }
 
-// CustomResolversPath returns the absolute path to custom_resolvers.json.
-func CustomResolversPath() (string, error) {
-	dir, err := Dir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, customFile), nil
-}
-
-// HistoryPath returns the absolute path to history.json.
-func HistoryPath() (string, error) {
-	dir, err := Dir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, historyFile), nil
-}
-
 func writeJSONAtomic(path string, v any) error {
 	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {

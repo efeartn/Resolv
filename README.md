@@ -91,7 +91,7 @@ Standalone binaries are automatically compiled and published by GitHub Actions o
 
 </details>
 
-> **[Resolv v1.6.0](https://github.com/efeartn/Resolv/releases/tag/v1.6.0)** adds Lookup Lab v2 (`SOA`/`CAA`/`SRV`/`PTR`/`HTTPS`, IP auto-reverse, consensus/divergence detection, and Compare-selected scope), visual History latency trend charts with adapter filtering, custom resolver quick templates with JSON import/export, and backend/website reliability fixes. Explore the [project website](https://efeartn.github.io/Resolv/) or read the [changelog](./CHANGELOG.md).
+> **[Resolv v1.7.0](https://github.com/efeartn/Resolv/releases/tag/v1.7.0)** streamlines the desktop interface by removing redundant Compare, duplicate Queries, and standalone About chrome, adds native OS Save Dialog export for custom resolvers, polishes Simple View with icon-only quick retest buttons, and tightens backend allocations and offline guards. Explore the [project website](https://efeartn.github.io/Resolv/) or read the [changelog](./CHANGELOG.md).
 
 ---
 

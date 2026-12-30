@@ -265,3 +265,13 @@ func TestWarmupExitsOnCancelledContext(t *testing.T) {
 		t.Fatal("warmup did not exit promptly after context cancellation")
 	}
 }
+
+func TestSameAddress(t *testing.T) {
+	a := Resolver{IPv4: []string{"1.1.1.1", "1.0.0.1"}, IPv6: []string{"2606:4700:4700::1111"}}
+	b := Resolver{IPv4: []string{"8.8.8.8", "1.0.0.1"}}
+	c := Resolver{IPv6: []string{"2606:4700:4700::1111"}}
+	d := Resolver{IPv4: []string{"9.9.9.9"}, IPv6: []string{"2620:fe::fe"}}
+	if !sameAddress(a, b) || !sameAddress(a, c) || sameAddress(a, d) {
+		t.Fatal("unexpected sameAddress result")
+	}
+}

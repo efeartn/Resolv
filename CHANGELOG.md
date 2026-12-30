@@ -3,6 +3,27 @@
 All notable changes to **Resolv** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.7.0] - 2026-12-30
+
+### Removed
+- **Redundant Side-by-Side Compare:** Removed the floating Compare dock, Compare modal, per-row Compare buttons, and Lookup Compare scope. Both Simple View and Pro Telemetry already present all resolvers aligned side-by-side with sorting and filtering.
+- **Standalone About Modal & Header Button:** Folded version, OS/arch, GPL-3.0-or-later license, and GitHub repository links into a compact About card inside Settings to declutter the top header bar.
+- **Duplicate `Queries` Dropdown in Pro Bar:** Removed the duplicate query-depth selector in `#proConfigBar` so the Command Console's `Depth Preset` (`Quick` / `Standard` / `Deep`) is the single source of truth.
+- **Dead Code:** Removed unused `CustomResolversPath()` / `HistoryPath()` helpers, unused `maxInt`, unused `GetSettings` frontend bridge wrapper, unused HTML IDs, and orphaned CSS classes.
+
+### Improved
+- **Cleaner Simple View Cards:** Replaced repeated `"Retest"` text buttons with compact icon-only retest buttons featuring spin animation while running and accessible labels.
+- **Native Custom Resolver Export:** Added `SaveCustomResolversJSON()` in `app.go` so exporting custom resolvers opens the OS native Save Dialog on Windows, macOS, and Linux instead of relying on WebView `<a download>`.
+- **Modal Toast Spacing:** Added bottom spacing when status banners appear inside open dialogs.
+
+### Fixed
+- **Offline Button Guards:** Disabled **Verify Speed** and **Reset DHCP** whenever no adapter is active or the system is offline.
+- **Zero-Millisecond Latency Badges:** Valid `0.0 ms` local DNS replies now render emerald instead of neutral gray.
+- **History Trend Preview Parity:** Included `currentAvgMs` in browser-preview history entries so the History SVG trend chart displays both Best DNS and System DNS lines.
+
+### Optimized
+- **Zero-Allocation `sameAddress` & Shared UDP Client (`internal/dns/`):** Replaced nested slice concatenation in `sameAddress()` with `slices.Contains`, and reused the benchmark's shared UDP `*mdns.Client` during Phase 3 integrity probes.
+
 ## [v1.6.0] - 2026-12-26
 
 ### Added

@@ -19,7 +19,7 @@
 
   // Application UI State
   const state = {
-    version: '1.6.0',
+    version: '1.7.0',
     historyEntries: [],
     historyAdapterFilter: 'all',
     lastLookupResponse: null,
@@ -34,7 +34,6 @@
     lookupRunning: false,
     retestingIds: new Set(),   // Resolver IDs currently running quick re-test
     expandedIds: new Set(),    // Resolver IDs expanded in Simple Mode
-    compareIds: [],            // Up to 3 resolver IDs selected for side-by-side comparison
     network: null,
     lastBackup: null,
     resolvers: [],
@@ -132,9 +131,9 @@
       if (hasWails()) return window.go.main.App.QuickTestResolver(resolverID, opts);
       return demoBridge.quickTestResolver(resolverID, opts);
     },
-    async GetSettings() {
-      if (hasWails()) return window.go.main.App.GetSettings();
-      return demoBridge.getSettings();
+    async SaveCustomResolversJSON() {
+      if (hasWails()) return window.go.main.App.SaveCustomResolversJSON();
+      return demoBridge.saveCustomResolversJSON();
     },
     async SaveSettings(s) {
       if (hasWails()) return window.go.main.App.SaveSettings(s);
@@ -228,17 +227,18 @@
   const SVG_CHEVRON = '<svg class="w-3.5 h-3.5 shrink-0 chevron-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>';
   const SVG_LOCK = '<svg class="w-3 h-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
   const SVG_SORT = '<svg class="w-2.5 h-2.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>';
+  const SVG_RETEST = '<svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2v6h-6"/><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M3 22v-6h6"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/></svg>';
 
   // Latency Tier Styling (<20ms Emerald, 20-60ms Amber, >60ms Rose)
   function latencyBadgeClass(ms, failed = false) {
-    if (failed || ms === undefined || ms === null || ms <= 0) return 'badge-neutral';
+    if (failed || ms === undefined || ms === null || ms < 0 || Number.isNaN(ms)) return 'badge-neutral';
     if (ms < 20) return 'badge-emerald';
     if (ms <= 60) return 'badge-amber';
     return 'badge-rose';
   }
 
   function latencyHexColor(ms, failed = false) {
-    if (failed || !ms || ms <= 0) return '#4b5563';
+    if (failed || ms === undefined || ms === null || ms < 0 || Number.isNaN(ms)) return '#4b5563';
     if (ms < 20) return '#10b981';
     if (ms <= 60) return '#f59e0b';
     return '#f43f5e';
@@ -484,6 +484,8 @@
       ? net.systemDns.join(', ')
       : (active && active.dns && active.dns.length > 0 ? active.dns.join(', ') : 'None detected');
     $('currentDnsValue').disabled = sysDns === 'None detected';
+    if ($('verifyDnsBtn')) $('verifyDnsBtn').disabled = !active || isOffline || sysDns === 'None detected';
+    if ($('resetDnsBtn')) $('resetDnsBtn').disabled = !active || isOffline;
     $('currentDnsValue').textContent = sysDns;
     $('currentDnsValue').title = sysDns && sysDns !== 'None detected'
       ? `Click to copy: ${sysDns}`
@@ -775,10 +777,7 @@
     renderTablesOnly();
   }
 
-  function compareToggleBtnHTML(resolverId, small = false) {
-    const selected = state.compareIds.includes(resolverId);
-    return `<button type="button" data-compare-toggle="${escapeHTML(resolverId)}" title="${selected ? 'Remove from side-by-side comparison' : 'Select for side-by-side comparison (up to 3)'}" class="btn-compare ${small ? 'btn-compare-sm' : ''} ${selected ? 'is-selected' : ''} font-mono">${selected ? 'Selected' : 'Compare'}</button>`;
-  }
+
 
   // Preserve unchanged rows (including focused buttons) between live snapshots.
   // Expanded Pro results have a second table row and use one batched replacement.
@@ -865,10 +864,9 @@
                   : `<span class="badge-latency ${latencyBadgeClass(avg)} font-mono font-semibold" title="Primary avg · P95 ${(item.overall.p95Ms || avg).toFixed(1)} ms">${avg.toFixed(1)} ms</span>`
             }
 
-            ${compareToggleBtnHTML(r.id, false)}
-
             <button type="button" data-retest-resolver="${escapeHTML(r.id)}" ${isRetesting || state.running ? 'disabled' : ''}
-              title="Run quick single-resolver speed test (&lt;1s)" class="btn-retest font-mono">${isRetesting ? 'Testing…' : 'Retest'}</button>
+              aria-label="${isRetesting ? 'Testing' : 'Retest'} ${escapeHTML(r.name)}"
+              title="Run quick single-resolver speed test (&lt;1s)" class="btn-retest-icon">${isRetesting ? SVG_RETEST.replace('shrink-0', 'shrink-0 is-spinning') : SVG_RETEST}</button>
 
             ${canApply
               ? `<button type="button" data-apply-resolver="${escapeHTML(r.id)}" ${state.running ? 'disabled' : ''} class="btn-apply ${isActiveDNS ? 'is-active-btn' : ''}" title="${isActiveDNS ? 'Already active on this adapter — click to re-apply' : `Apply ${escapeHTML(r.name)} DNS`}">Apply</button>`
@@ -1164,7 +1162,6 @@
         <td class="py-3 px-2.5">${hijackBadgeHTML(item.hijack)}</td>
         <td class="py-3 px-3 text-right">
           <div class="inline-flex items-center gap-1.5">
-            ${compareToggleBtnHTML(r.id, true)}
             <button type="button" data-retest-resolver="${escapeHTML(r.id)}" ${isRetesting || state.running ? 'disabled' : ''} title="Quick single-resolver test (&lt;1s)" class="btn-retest btn-retest-sm font-mono">${isRetesting ? '…' : 'Retest'}</button>
             ${canApply ? `<button type="button" data-apply-resolver="${escapeHTML(r.id)}" ${state.running ? 'disabled' : ''} class="btn-apply btn-apply-sm ${isActiveDNS ? 'is-active-btn' : ''}" title="${isActiveDNS ? 'Already active on this adapter — click to re-apply' : `Apply ${escapeHTML(r.name)} DNS`}">Apply</button>` : ''}
             <button type="button" data-copy-resolver="${escapeHTML(r.id)}" class="btn-chip font-mono" title="Copy DNS addresses &amp; DoH/DoT">Copy</button>
@@ -1210,11 +1207,15 @@
   }
 
   // Gather Benchmark Options from UI + Persisted Settings
+  function getActiveQueries() {
+    return Number(state.settings?.options?.queries || state.defaultOptions?.queries || 10);
+  }
+
   function collectOptions() {
     const protos = Array.from(document.querySelectorAll('.proto-checkbox:checked')).map((el) => el.value);
     const uncachedBase = (state.settings && state.settings.options && state.settings.options.uncachedBase) || state.defaultOptions.uncachedBase || 'example.com';
     return {
-      queries: Number($('optQueries').value) || 10,
+      queries: getActiveQueries(),
       timeoutMs: Number($('optTimeout').value) || 2000,
       workers: (state.defaultOptions && state.defaultOptions.workers) || 12,
       staggerMs: state.defaultOptions?.staggerMs ?? 12,
@@ -1288,9 +1289,6 @@
     if (!resolverId || state.running || state.mutating || state.refreshing || state.retestingIds.has(resolverId)) return;
     state.retestingIds.add(resolverId);
     renderTablesOnly();
-    if ($('compareModal') && !$('compareModal').classList.contains('hidden')) {
-      renderCompareModal();
-    }
     try {
       const opts = collectOptions();
       const resp = await backend.QuickTestResolver(resolverId, opts);
@@ -1349,9 +1347,6 @@
     } finally {
       state.retestingIds.delete(resolverId);
       renderTablesOnly();
-      if ($('compareModal') && !$('compareModal').classList.contains('hidden')) {
-        renderCompareModal();
-      }
     }
   }
 
@@ -1401,10 +1396,6 @@
     state.report = null;
     state.verifyResult = null;
     renderBanners();
-    renderCompareDock();
-    if ($('compareModal') && !$('compareModal').classList.contains('hidden')) {
-      renderCompareModal();
-    }
   }
 
   // Apply Resolver or Show Copy Fallback Modal
@@ -1529,7 +1520,6 @@
 
   function syncSpeedPresetUI(queries) {
     const q = String(queries || 10);
-    if ($('optQueries')) $('optQueries').value = q;
     document.querySelectorAll('#speedPresetGroup .preset-chip').forEach((btn) => {
       btn.setAttribute('aria-pressed', String(btn.dataset.preset === q));
       btn.classList.toggle('active', btn.dataset.preset === q);
@@ -1542,7 +1532,7 @@
     if (!el) return;
     const protos = Array.from(document.querySelectorAll('.proto-checkbox:checked')).map((cb) => cb.value.toUpperCase());
     const protoLabel = (protos.length > 0 ? protos : ['UDP', 'DOH']).join(' + ');
-    const q = Number(($('optQueries') && $('optQueries').value) || 10);
+    const q = getActiveQueries();
     const probes = !$('optIntegrity') || $('optIntegrity').checked ? 'DNSSEC · AdBlock · Hijack' : 'Latency Only';
     let domainTag = '';
     if (state.mode === 'pro') {
@@ -1687,7 +1677,7 @@
 
   function renderUpdateModal(errorMsg = '') {
     const info = state.updateInfo;
-    $('updateCurrentVer').textContent = `v${state.version || '1.6.0'}`;
+    $('updateCurrentVer').textContent = `v${state.version || '1.7.0'}`;
     $('updateLatestVer').textContent = info && info.version ? `v${info.version}` : '—';
 
     const badge = $('updateModalBadge');
@@ -2057,221 +2047,8 @@
     }
   }
 
-  // Side-by-Side Resolver Compare
-  function resolveCompareItems() {
-    const source = getSourceList();
-    return state.compareIds.map((id) => {
-      if (source) {
-        const hit = source.find((x) => x.resolver && x.resolver.id === id);
-        if (hit) return hit;
-      }
-      const r = state.resolvers.find((x) => x.id === id);
-      if (!r) return null;
-      return {
-        resolver: r,
-        rank: 0,
-        status: 'pending',
-        overall: null,
-        cached: null,
-        uncached: null,
-        protocols: {},
-        dnssec: 'unknown',
-        filtering: { checked: false, blocksAds: false },
-        hijack: { status: 'unknown' }
-      };
-    }).filter(Boolean);
-  }
-
-  function renderCompareDock() {
-    const dock = $('compareDock');
-    const chips = $('compareDockChips');
-    const countEl = $('compareDockCount');
-    if (!dock || !chips || !countEl) return;
-
-    const validIds = state.compareIds.filter((id) => state.resolvers.some((r) => r.id === id) || (getSourceList() || []).some((x) => x.resolver && x.resolver.id === id));
-    if (validIds.length !== state.compareIds.length) {
-      state.compareIds = validIds;
-    }
-
-    countEl.textContent = String(state.compareIds.length);
-    syncLookupCompareScopeOption();
-    dock.classList.toggle('hidden', state.compareIds.length === 0);
-    document.body.classList.toggle('has-compare-dock', state.compareIds.length > 0);
-    const openBtn = $('openCompareModalBtn');
-    if (openBtn) {
-      const needMore = state.compareIds.length < 2;
-      openBtn.disabled = needMore;
-      openBtn.textContent = needMore ? 'Select 1 more' : 'Compare Now';
-      openBtn.title = needMore
-        ? 'Select at least 2 resolvers to compare side-by-side'
-        : 'Open side-by-side comparison matrix';
-    }
-    if (state.compareIds.length === 0) {
-      chips.innerHTML = '';
-      return;
-    }
-    const items = resolveCompareItems();
-    chips.innerHTML = items.map((item) => `
-      <span class="compare-chip font-mono">
-        <span class="truncate max-w-[150px]">${escapeHTML(item.resolver.name)}</span>
-        <button type="button" data-remove-compare="${escapeHTML(item.resolver.id)}" class="compare-chip-remove" aria-label="Remove from compare">✕</button>
-      </span>
-    `).join('');
-  }
-
-  function toggleCompareId(resolverId) {
-    if (!resolverId) return;
-    const idx = state.compareIds.indexOf(resolverId);
-    if (idx >= 0) {
-      state.compareIds.splice(idx, 1);
-    } else {
-      if (state.compareIds.length >= 3) {
-        showToast('You can compare up to 3 resolvers side-by-side. Remove one to add another.', 'info');
-        return;
-      }
-      state.compareIds.push(resolverId);
-    }
-    renderCompareDock();
-    renderTablesOnly();
-    if ($('compareModal') && !$('compareModal').classList.contains('hidden')) {
-      renderCompareModal();
-    }
-  }
-
-  function renderCompareModal() {
-    const container = $('compareMatrixContainer');
-    if (!container) return;
-    const items = resolveCompareItems();
-    if (items.length === 0) {
-      container.innerHTML = `<div class="subtile p-8 text-center text-secondary">Select 2–3 resolvers using “Compare” to view metrics side-by-side.</div>`;
-      return;
-    }
-    const metricRow = (label, extractor, fmtFn, zeroValid = false) => {
-      const nums = items.map((it) => extractor(it));
-      const validNums = nums.map((v) => (typeof v === 'number' && !Number.isNaN(v) && (zeroValid ? v >= 0 : v > 0) ? v : null));
-      const present = validNums.filter((x) => x !== null);
-      const bestVal = present.length > 1 ? Math.min(...present) : Infinity;
-      const maxVal = present.length > 1 ? Math.max(...present) : -Infinity;
-      const hasDiff = present.length > 1 && maxVal > bestVal;
-      const cells = items.map((it, i) => {
-        const v = validNums[i];
-        const cls = (hasDiff && v === bestVal) ? 'compare-best' : 'text-primary';
-        return `<td class="font-mono text-right ${cls}">${v === null ? '<span class="text-muted">—</span>' : fmtFn(v, it)}</td>`;
-      }).join('');
-      return `<tr><td class="compare-metric-label font-mono uppercase">${escapeHTML(label)}</td>${cells}</tr>`;
-    };
-    const protoNum = (it, p) => {
-      const pr = it.protocols && it.protocols[p] && it.protocols[p].combined;
-      return pr && pr.received > 0 ? pr.avgMs : null;
-    };
-    const activeIPSet = getActiveSystemIPSet();
-
-    container.innerHTML = `
-      <table class="compare-table text-xs">
-        <thead>
-          <tr class="compare-col-head">
-            <th class="text-left font-mono text-micro uppercase text-muted">Metric</th>
-            ${items.map((it) => {
-              const r = it.resolver;
-              const isAct = isActiveSystemResolver(r, activeIPSet);
-              return `<th class="text-right">
-                <div class="flex items-center justify-end gap-1.5">
-                  ${isAct ? `<span class="badge-pill badge-active-dns font-mono">${SVG_CHECK}<span>Active</span></span>` : ''}
-                  <span class="font-semibold text-sm text-primary">${escapeHTML(r.name)}</span>
-                </div>
-                <div class="mt-0.5 flex items-center justify-end gap-1.5">
-                  ${categoryBadgeHTML(r.category, r.deprecated)}
-                  <span class="font-mono text-[10px] text-muted truncate max-w-[150px]">${escapeHTML(formatPrimaryEndpoint(r))}</span>
-                </div>
-              </th>`;
-            }).join('')}
-          </tr>
-        </thead>
-        <tbody>
-          ${metricRow('Overall Avg', (it) => it.overall && it.overall.received > 0 ? it.overall.avgMs : null, (v) => `${v.toFixed(2)} ms`)}
-          ${metricRow('P95 Latency', (it) => it.overall && it.overall.received > 0 ? (it.overall.p95Ms || it.overall.maxMs) : null, (v) => `${v.toFixed(1)} ms`)}
-          ${metricRow('Cached Edge', (it) => it.cached && it.cached.received > 0 ? it.cached.avgMs : null, (v) => `${v.toFixed(2)} ms`)}
-          ${metricRow('Uncached UUID', (it) => it.uncached && it.uncached.received > 0 ? it.uncached.avgMs : null, (v) => `${v.toFixed(2)} ms`)}
-          ${metricRow('Jitter (σ)', (it) => it.overall && it.overall.received > 0 ? it.overall.jitterMs : null, (v) => `${v.toFixed(2)} ms`, true)}
-          ${metricRow('Packet Loss', (it) => it.overall && it.overall.sent > 0 ? it.overall.lossPct : null, (v) => `${v.toFixed(0)}%`, true)}
-          ${metricRow('UDP :53', (it) => protoNum(it, 'udp'), (v) => `${v.toFixed(2)} ms`)}
-          ${metricRow('DoH (Encrypted)', (it) => protoNum(it, 'doh'), (v) => `${v.toFixed(2)} ms`)}
-          ${metricRow('DoT :853', (it) => protoNum(it, 'dot'), (v) => `${v.toFixed(2)} ms`)}
-          ${metricRow('TCP :53', (it) => protoNum(it, 'tcp'), (v) => `${v.toFixed(2)} ms`)}
-          <tr>
-            <td class="compare-metric-label font-mono uppercase">DNSSEC</td>
-            ${items.map((it) => `<td class="text-right">${dnssecBadgeHTML(it.dnssec)}</td>`).join('')}
-          </tr>
-          <tr>
-            <td class="compare-metric-label font-mono uppercase">Ad-Blocking</td>
-            ${items.map((it) => `<td class="text-right">${adBlockBadgeHTML(it.filtering)}</td>`).join('')}
-          </tr>
-          <tr>
-            <td class="compare-metric-label font-mono uppercase">Hijack Integrity</td>
-            ${items.map((it) => `<td class="text-right">${hijackBadgeHTML(it.hijack)}</td>`).join('')}
-          </tr>
-          <tr>
-            <td class="compare-metric-label font-mono uppercase">Action</td>
-            ${items.map((it) => {
-              const isRetesting = state.retestingIds.has(it.resolver.id);
-              return `<td class="text-right">
-              <div class="inline-flex items-center gap-1.5">
-                <button type="button" data-retest-resolver="${escapeHTML(it.resolver.id)}" ${isRetesting || state.running ? 'disabled' : ''} class="btn-retest btn-retest-sm font-mono">${isRetesting ? 'Testing…' : 'Retest'}</button>
-                ${isResolverApplicable(it.resolver) ? `<button type="button" data-apply-resolver="${escapeHTML(it.resolver.id)}" class="btn-apply btn-apply-sm">Apply</button>` : ''}
-              </div>
-            </td>`;
-            }).join('')}
-          </tr>
-        </tbody>
-      </table>
-    `;
-  }
-
-  function openCompareModal() {
-    if (state.compareIds.length < 2) {
-      showToast('Select 2–3 resolvers with “Compare” to compare side-by-side.', 'info');
-      return;
-    }
-    renderCompareModal();
-    openDialog($('compareModal'));
-  }
-
-  async function quickTestCompareSelected() {
-    const btn = $('compareQuickTestBtn');
-    const ids = [...state.compareIds];
-    if (ids.length === 0 || state.running) return;
-    if (btn) {
-      btn.disabled = true;
-      btn.textContent = 'Testing…';
-    }
-    try {
-      for (const id of ids) {
-        await retestResolverById(id);
-      }
-      renderCompareModal();
-    } finally {
-      if (btn) {
-        btn.disabled = false;
-        btn.textContent = 'Quick Test Selected';
-      }
-    }
-  }
-
   // DNS Lookup Lab
-  function syncLookupCompareScopeOption() {
-    const opt = $('lookupScopeCompareOption');
-    const sel = $('lookupScopeSelect');
-    if (!opt) return;
-    const count = state.compareIds.length;
-    opt.textContent = `Compare Selected (${count})`;
-    opt.disabled = count === 0;
-    if (count === 0 && sel && sel.value === 'compare') {
-      sel.value = 'key';
-    }
-  }
-
   function openLookupModal(presetDomain = '') {
-    syncLookupCompareScopeOption();
     openDialog($('lookupModal'));
     const input = $('lookupDomainInput');
     if (presetDomain && input) input.value = presetDomain;
@@ -2390,7 +2167,7 @@
     const recordType = ($('lookupTypeSelect') && $('lookupTypeSelect').value) || 'A';
     const protocol = ($('lookupProtoSelect') && $('lookupProtoSelect').value) || 'udp';
     const scope = ($('lookupScopeSelect') && $('lookupScopeSelect').value) || 'key';
-    const resolverIds = scope === 'compare' && state.compareIds.length > 0 ? [...state.compareIds] : [scope === 'compare' ? 'key' : scope];
+    const resolverIds = [scope];
     const btn = $('runLookupBtn');
     const resultsBox = $('lookupResultsContainer');
     const copyBtn = $('copyLookupResultsBtn');
@@ -2823,16 +2600,7 @@
         renderTablesOnly();
         return;
       }
-      const cmpToggle = e.target.closest('[data-compare-toggle]');
-      if (cmpToggle) {
-        toggleCompareId(cmpToggle.dataset.compareToggle);
-        return;
-      }
-      const cmpRemove = e.target.closest('[data-remove-compare]');
-      if (cmpRemove) {
-        toggleCompareId(cmpRemove.dataset.removeCompare);
-        return;
-      }
+
       const copyValBtn = e.target.closest('[data-copy-value]');
       if (copyValBtn) {
         const val = copyValBtn.dataset.copyValue;
@@ -2843,9 +2611,6 @@
       const retestBtn = e.target.closest('[data-retest-resolver]');
       if (retestBtn) {
         await retestResolverById(retestBtn.dataset.retestResolver);
-        if ($('compareModal') && !$('compareModal').classList.contains('hidden')) {
-          renderCompareModal();
-        }
         return;
       }
       const histApplyBtn = e.target.closest('[data-history-apply]');
@@ -2883,17 +2648,6 @@
         catch (err) { showToast('Could not remove resolver. ' + (err.message || err), 'error'); return; }
         state.expandedIds.delete(rmId);
         state.report = null;
-        if (state.compareIds.includes(rmId)) {
-          state.compareIds = state.compareIds.filter((x) => x !== rmId);
-          renderCompareDock();
-        }
-        if ($('compareModal') && !$('compareModal').classList.contains('hidden')) {
-          if (state.compareIds.length < 2) {
-            closeDialog($('compareModal'));
-          } else {
-            renderCompareModal();
-          }
-        }
         renderResults();
         showToast('Custom resolver removed.', 'info');
         return;
@@ -2913,18 +2667,10 @@
         const btn = e.target.closest('[data-preset]');
         if (!btn) return;
         const q = Number(btn.dataset.preset) || 10;
+        if (!state.settings.options) state.settings.options = { ...state.defaultOptions };
+        state.settings.options.queries = q;
+        state.defaultOptions = { ...state.settings.options };
         syncSpeedPresetUI(q);
-        if (state.settings && state.settings.options) {
-          state.settings.options.queries = q;
-        }
-        persistUiPreferences();
-      });
-    }
-    if ($('optQueries')) {
-      $('optQueries').addEventListener('change', (e) => {
-        const q = Number(e.target.value) || 10;
-        syncSpeedPresetUI(q);
-        if (state.settings && state.settings.options) state.settings.options.queries = q;
         persistUiPreferences();
       });
     }
@@ -2989,15 +2735,7 @@
       });
     }
 
-    if ($('openCompareModalBtn')) $('openCompareModalBtn').addEventListener('click', openCompareModal);
-    if ($('clearCompareBtn')) {
-      $('clearCompareBtn').addEventListener('click', () => {
-        state.compareIds = [];
-        renderCompareDock();
-        renderTablesOnly();
-      });
-    }
-    if ($('compareQuickTestBtn')) $('compareQuickTestBtn').addEventListener('click', quickTestCompareSelected);
+
 
     if ($('openLookupModalBtn')) $('openLookupModalBtn').addEventListener('click', () => openLookupModal());
     if ($('lookupForm')) {
@@ -3019,7 +2757,7 @@
       $('customDnsError').classList.add('hidden');
       openDialog($('customDnsModal'));
     });
-    $('openAboutModalBtn').addEventListener('click', () => openDialog($('aboutModal')));
+
     $('openHistoryModalBtn').addEventListener('click', openHistoryModal);
     $('openSettingsModalBtn').addEventListener('click', openSettingsModal);
     $('openUpdateModalBtn').addEventListener('click', () => {
@@ -3057,26 +2795,18 @@
       });
     });
     if ($('exportCustomBtn')) {
-      $('exportCustomBtn').addEventListener('click', () => {
-        const custom = state.resolvers.filter((r) => r.source === 'custom').map((r) => ({
-          name: r.name,
-          ipv4: r.ipv4 || [],
-          ipv6: r.ipv6 || [],
-          doh: r.doh || '',
-          dot: r.dot || ''
-        }));
-        if (custom.length === 0) {
+      $('exportCustomBtn').addEventListener('click', async () => {
+        const customCount = state.resolvers.filter((r) => r.source === 'custom').length;
+        if (customCount === 0) {
           showToast('No custom resolvers saved to export yet.', 'info');
           return;
         }
-        const blob = new Blob([JSON.stringify(custom, null, 2)], { type: 'application/json;charset=utf-8' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = 'resolv-custom-resolvers.json';
-        a.click();
-        URL.revokeObjectURL(url);
-        showToast(`Exported ${custom.length} custom resolver${custom.length === 1 ? '' : 's'}.`, 'success');
+        try {
+          const saved = await backend.SaveCustomResolversJSON();
+          if (saved) showToast(`Exported custom resolvers to ${saved}.`, 'success');
+        } catch (err) {
+          showToast(`Export failed: ${err.message || err}`, 'error');
+        }
       });
     }
     if ($('importCustomBtn') && $('importCustomFileInput')) {
@@ -3203,7 +2933,7 @@
 
   function applyBootstrap(b) {
     if (!b) return;
-    state.version = b.version || '1.6.0';
+    state.version = b.version || '1.7.0';
     state.configDir = b.configDir || '';
     state.verifyResult = null;
     state.report = b.lastReport || null;
@@ -3235,7 +2965,6 @@
 
     renderNetwork();
     renderResults();
-    renderCompareDock();
   }
 
   // Standalone Browser Demo Bridge (only used when previewed outside Wails webview)
@@ -3365,8 +3094,8 @@
 
     let demoBackup = null;
     return {
-      getBootstrap: () => ({ lastReport: state.report, version: '1.6.0', configDir: '~/.config/Resolv (Preview)', network: demoNet, lastBackup: demoBackup, resolvers, settings: demoSettings, defaultOptions: demoSettings.options }),
-      selectInterface: () => ({ version: '1.6.0', configDir: '~/.config/Resolv (Preview)', network: demoNet, lastBackup: demoBackup, resolvers, settings: demoSettings, defaultOptions: demoSettings.options }),
+      getBootstrap: () => ({ lastReport: state.report, version: '1.7.0', configDir: '~/.config/Resolv (Preview)', network: demoNet, lastBackup: demoBackup, resolvers, settings: demoSettings, defaultOptions: demoSettings.options }),
+      selectInterface: () => ({ version: '1.7.0', configDir: '~/.config/Resolv (Preview)', network: demoNet, lastBackup: demoBackup, resolvers, settings: demoSettings, defaultOptions: demoSettings.options }),
       addCustomResolver(name, input) {
         const tokens = String(input || '').split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean);
         if (tokens.length === 0) throw new Error('Enter an IPv4/IPv6 address, a DoH URL (https://…) or a DoT host (tls://…)');
@@ -3385,8 +3114,21 @@
         resolvers = resolvers.filter((r) => r.id !== id);
         return resolvers;
       },
-      getSettings: () => demoSettings,
       saveSettings: (s) => { demoSettings = s; return demoSettings; },
+      saveCustomResolversJSON() {
+        const custom = resolvers.filter((r) => r.source === 'custom').map((r) => ({
+          name: r.name, ipv4: r.ipv4 || [], ipv6: r.ipv6 || [], doh: r.doh || '', dot: r.dot || ''
+        }));
+        if (custom.length === 0) throw new Error('no custom resolvers saved to export');
+        const blob = new Blob([JSON.stringify(custom, null, 2)], { type: 'application/json;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'resolv-custom-resolvers.json';
+        a.click();
+        URL.revokeObjectURL(url);
+        return a.download;
+      },
       getHistory: () => demoHistory,
       clearHistory: () => { demoHistory = []; },
       quickVerify: () => ({
@@ -3410,10 +3152,10 @@
         return { result: res };
       },
       checkForUpdates: () => ({
-        currentVersion: '1.6.0',
-        version: '1.6.0',
-        tagName: 'v1.6.0',
-        title: 'Resolv v1.6.0',
+        currentVersion: '1.7.0',
+        version: '1.7.0',
+        tagName: 'v1.7.0',
+        title: 'Resolv v1.7.0',
         body: '- Safer DNS switching and Undo across adapters\n- More reliable probes, system-only lookups and exports\n- Smoother live results, keyboard navigation and a redesigned website',
         htmlUrl: 'https://github.com/efeartn/Resolv/releases',
         isAvailable: false,
@@ -3455,13 +3197,14 @@
             winnerId: winner?.resolver?.id,
             winnerName: winner?.resolver?.name,
             winnerAvgMs: winner?.overall?.avgMs,
+            currentAvgMs: baseline || 0,
             improvementPct: gain,
             intercepted: false,
             topResults: results.filter((r) => r.overall).slice(0, 5).map((r) => ({ name: r.resolver.name, category: r.resolver.category, avgMs: r.overall.avgMs, p95Ms: r.overall.p95Ms, jitterMs: r.overall.jitterMs, lossPct: r.overall.lossPct }))
           });
         }
         return {
-          version: '1.6.0',
+          version: '1.7.0',
           durationMs: 1420,
           options: opts,
           results,

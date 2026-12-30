@@ -215,9 +215,11 @@ try {
 
   await resize(1180, 780);
   await visit('frontend', 'document.querySelectorAll(".resolver-card").length > 10');
+  assert.equal(await evaluate('document.querySelector("#compareDock, #compareModal, #aboutModal, #optQueries")'), null, 'redundant UI should be removed');
   await snapshot('simple');
   await click('#openSettingsModalBtn');
   await until('document.activeElement.closest("#settingsModal") !== null');
+  assert.equal(await evaluate('document.querySelector("#settingsModal #aboutVersionArch")?.textContent.includes("v1.7.0")'), true, 'Settings modal should contain About info');
   await key('Tab', 8);
   await until('document.activeElement.closest("#settingsModal") !== null');
   await key('Escape');
@@ -254,7 +256,7 @@ try {
   await click('#runBenchmarkBtn');
   await until('!document.querySelector("#runBenchmarkBtn").disabled');
   await click('#openHistoryModalBtn');
-  await until('document.querySelector(".history-trend-svg") !== null');
+  await until('document.querySelectorAll(".history-trend-svg polyline").length === 2');
   await key('Escape');
   await resize(900, 620);
   await click('#modeSimpleBtn');
